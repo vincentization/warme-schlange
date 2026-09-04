@@ -13,10 +13,20 @@ export {
   rectFromCenter,
   rectHeight,
   rectWidth,
+  subtractIntervals,
   totalArea,
 } from './area'
+export { type Corridor, returnCorridor } from './corridor'
 export { DEFAULT_LAYOUT, DEFAULT_PROJECT, DEFAULT_THERMAL, LIMITS, MAX_STRIPS } from './defaults'
+export { type LayoutFrame, layoutFrame } from './frame'
 export { heatOutput, logMeanOverTemperature } from './heat'
-export { meanderFields, meanderRect, passPositions, polylineLength } from './meander'
+export {
+  meanderFields,
+  meanderRect,
+  passPositions,
+  polylineLength,
+  positionsForCount,
+} from './meander'
+export { type LaidPattern, layPattern } from './pattern'
 export { planProject, planWall, usableFields } from './plan'
 export type * from './types'

@@ -52,7 +52,7 @@ function uniqueSorted(values: number[]): number[] {
  * `[from, to]` minus every interval in `holes`, as the remaining intervals.
  * Holes may overlap and may reach outside the span.
  */
-function subtractIntervals(
+export function subtractIntervals(
   from: number,
   to: number,
   holes: Array<[number, number]>,
