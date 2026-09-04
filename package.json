@@ -1,0 +1,71 @@
+{
+  "name": "pascal-plugin-wandheizung",
+  "version": "0.1.0",
+  "description": "Pascal editor plugin for planning wall heating circuits with multilayer composite pipe (Aluverbundrohr).",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vincentschmidt/warme-schlange.git"
+  },
+  "homepage": "https://editor.pascal.app/docs/developers/plugins",
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./calc": {
+      "types": "./src/calc/index.ts",
+      "default": "./src/calc/index.ts"
+    }
+  },
+  "files": [
+    "src",
+    "README.md"
+  ],
+  "scripts": {
+    "check-types": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "demo": "vite-node examples/demo.ts",
+    "sync:editor": "node scripts/sync-editor.mjs"
+  },
+  "peerDependencies": {
+    "@pascal-app/core": ">=0.9.1 <1",
+    "@pascal-app/editor": ">=0.9.1 <1",
+    "@react-three/fiber": "^9",
+    "react": "^18 || ^19",
+    "three": "^0.185",
+    "zod": "^4",
+    "zustand": "^5"
+  },
+  "devDependencies": {
+    "@pascal-app/core": "0.9.1",
+    "@pascal-app/editor": "0.9.1",
+    "@pascal-app/viewer": "^0.9.1",
+    "@react-three/drei": "^10.7.8",
+    "@react-three/fiber": "^9",
+    "@types/howler": "^2.2.13",
+    "@types/node": "^22.20.1",
+    "@types/react": "^19.2.2",
+    "@types/react-dom": "^19.2.5",
+    "@types/three": "^0.184.0",
+    "next": "^15.5.24",
+    "react": "^19",
+    "react-dom": "^19.2.8",
+    "three": "^0.185",
+    "typescript": "^5.9.0",
+    "vitest": "^3.2.0",
+    "zod": "^4",
+    "zustand": "^5"
+  },
+  "keywords": [
+    "pascal",
+    "plugin",
+    "wandheizung",
+    "wall-heating",
+    "en-1264"
+  ],
+  "license": "MIT"
+}
