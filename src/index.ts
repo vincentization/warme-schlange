@@ -1,6 +1,6 @@
 import type { AnyNodeDefinition, Plugin } from '@pascal-app/core'
 import type { ComponentType } from 'react'
-import { circuitDefinition, manifoldDefinition } from './plugin/definition'
+import { circuitDefinition, connectionDefinition, keepOutDefinition, manifoldDefinition } from './plugin/definition'
 
 type PluginHostPanel = {
   id: string
@@ -17,10 +17,11 @@ type PluginHostPanel = {
 /**
  * The Wandheizung plugin manifest.
  *
- * Two node kinds: a heating circuit that lives on a wall, and a single manifold
- * marker per project. All of the planning maths sits in `src/calc`, which knows
- * nothing about Pascal — everything under `src/plugin` is the adapter between
- * the two.
+ * Four node kinds: a heating circuit that lives on a wall, the keep-out zones
+ * that tell it where not to go, a single manifold marker per project, and the
+ * connection pipes the manifold lays to every circuit. All of the planning
+ * maths sits in `src/calc`, which knows nothing about Pascal — everything under
+ * `src/plugin` is the adapter between the two.
  */
 export const wandheizungPlugin: Plugin = {
   id: 'warmeschlange:wandheizung',
@@ -28,6 +29,8 @@ export const wandheizungPlugin: Plugin = {
   nodes: [
     circuitDefinition as unknown as AnyNodeDefinition,
     manifoldDefinition as unknown as AnyNodeDefinition,
+    connectionDefinition as unknown as AnyNodeDefinition,
+    keepOutDefinition as unknown as AnyNodeDefinition,
   ],
 }
 
@@ -44,13 +47,35 @@ export const wandheizungHostPanel: PluginHostPanel = {
   defaultInstalled: true,
 }
 
-export { circuitDefinition, manifoldDefinition } from './plugin/definition'
+export {
+  circuitDefinition,
+  connectionDefinition,
+  keepOutDefinition,
+  manifoldDefinition,
+} from './plugin/definition'
+export { KEEPOUT_COLOR, keepOutRect } from './plugin/keepout'
+export {
+  MANIFOLD_MOUNT_LABELS,
+  MANIFOLD_MOUNTS,
+  type ManifoldModel,
+  manifoldModel,
+  manifoldModelGeometry,
+  manifoldModelSize,
+} from './plugin/models'
 export {
   CIRCUIT_KIND,
   colorForIndex,
+  CONNECTION_KIND,
+  ConnectionNode,
   HeatingCircuitNode,
+  KEEPOUT_KIND,
+  KEEPOUT_REASON_LABELS,
+  KEEPOUT_REASONS,
+  KeepOutNode,
+  KeepOutReason,
   type KeepOutZone,
   MANIFOLD_KIND,
+  ManifoldMount,
   ManifoldNode,
 } from './plugin/schema'
 // The pure planning core, usable on its own (see `./calc`).

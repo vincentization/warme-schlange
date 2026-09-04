@@ -1,11 +1,43 @@
 import { BaseNode, nodeType, objectId } from '@pascal-app/core'
 import { z } from 'zod'
 import { DEFAULT_LAYOUT, DEFAULT_PROJECT, DEFAULT_THERMAL } from '../calc'
+import { DEFAULT_MOUNT, MANIFOLD_MOUNTS } from './models'
+
+/** Pipe on the plaster, no stand-off — the normal case on site. */
+export const DEFAULT_WALL_OFFSET = 0
 
 /**
- * A manual keep-out rectangle in wall-local coordinates (metres): `u` along the
- * wall from its start, `v` up from the floor. Same frame as the openings the
- * wall already carries.
+ * Height the wall unit is placed at when nothing else is said, m — the
+ * underside above the floor.
+ *
+ * The unit is 0.305 m tall, so this puts its two bars at roughly 0.85 m and
+ * 1.07 m: working height, and high enough to run the connections in under it.
+ * A floor-standing cabinet rests on its feet and ignores it.
+ */
+export const DEFAULT_MOUNT_HEIGHT = 0.8
+
+/**
+ * Why a zone keeps pipe out. Documentation only — the planner treats every
+ * reason alike — but it is what makes a rectangle on a wall readable later.
+ */
+export const KeepOutReason = z.enum(['furniture', 'fixture', 'electrical', 'structure', 'other'])
+export type KeepOutReason = z.infer<typeof KeepOutReason>
+export const KEEPOUT_REASONS = KeepOutReason.options
+export const KEEPOUT_REASON_LABELS: Record<KeepOutReason, string> = {
+  furniture: 'Möbel',
+  fixture: 'Sanitär',
+  electrical: 'Elektro',
+  structure: 'Konstruktion',
+  other: 'Sonstiges',
+}
+
+/**
+ * A keep-out rectangle in wall-local coordinates (metres): `u` along the wall
+ * from its start, `v` up from the floor. Same frame as the openings the wall
+ * already carries.
+ *
+ * This is the shape the planner works in. On the scene it is a node of its own
+ * — see `KeepOutNode` — and `wall-adapter` converts one into the other.
  */
 export const KeepOutZone = z.object({
   u0: z.number(),
@@ -14,6 +46,46 @@ export const KeepOutZone = z.object({
   v1: z.number(),
 })
 export type KeepOutZone = z.infer<typeof KeepOutZone>
+
+/** Smallest zone that is still worth having, m. Also the floor for its handles. */
+export const MIN_KEEPOUT_SIZE = 0.1
+
+/** What a zone measures when it is first set down, m. */
+export const DEFAULT_KEEPOUT_WIDTH = 0.6
+export const DEFAULT_KEEPOUT_HEIGHT = 0.6
+
+/**
+ * A keep-out zone on a wall — somewhere no pipe may go.
+ *
+ * A node rather than a field, and that is the whole point: a spot the pipe has
+ * to avoid is a *thing on the wall*, the same as a window is. So it is placed
+ * by pointing at the wall, resized by dragging its edges, selected, deleted and
+ * duplicated like anything else, and it belongs to the wall rather than to one
+ * circuit — a second circuit on the same wall avoids it without being told.
+ *
+ * Stored exactly like a window: `position` is the centre in the wall's own
+ * frame (`x` along the wall, `y` up from the floor, `z` across it), with
+ * `width` and `height` beside it. That is what lets the host's generic resize
+ * handles do the work — see `keepout.ts`.
+ */
+export const KeepOutNode = BaseNode.extend({
+  id: objectId('heatingkeepout'),
+  type: nodeType('wandheizung:keepOut'),
+  /** Wall-local centre: along the wall, up from the floor, across the wall. */
+  position: z.tuple([z.number(), z.number(), z.number()]).default([0, 0, 0]),
+  /** Along the wall, m. */
+  width: z.number().min(MIN_KEEPOUT_SIZE).default(DEFAULT_KEEPOUT_WIDTH),
+  /** Up the wall, m. */
+  height: z.number().min(MIN_KEEPOUT_SIZE).default(DEFAULT_KEEPOUT_HEIGHT),
+  /**
+   * What the zone is there for. Drawing and documentation only — every reason
+   * keeps pipe out just as firmly. It is here because a zone the user cannot
+   * name is a mystery rectangle six months later.
+   */
+  reason: KeepOutReason.default('other'),
+})
+
+export type KeepOutNode = z.infer<typeof KeepOutNode>
 
 /**
  * Whether the wall loses heat out the back. `auto` reads the wall node's own
@@ -89,7 +161,7 @@ export const HeatingCircuitNode = BaseNode.extend({
   // --- Layout --------------------------------------------------------------
   /** Clear distance from wall edges and openings, m. */
   edgeMargin: z.number().min(0).default(DEFAULT_LAYOUT.edgeMargin),
-  /** Centre-to-centre spacing of the vertical runs, m. */
+  /** Centre-to-centre spacing of neighbouring runs, m. */
   spacing: z.number().positive().default(DEFAULT_LAYOUT.spacing),
   /** Mäander (with a return lane) or Schnecke (bifilar). */
   pattern: PipePattern.default(DEFAULT_LAYOUT.pattern),
@@ -101,10 +173,15 @@ export const HeatingCircuitNode = BaseNode.extend({
   maxCircuitLength: z.number().positive().default(DEFAULT_LAYOUT.maxCircuitLength),
   /** One-way run to the manifold, m. Counts twice (flow + return). */
   connectionLength: z.number().min(0).default(DEFAULT_LAYOUT.connectionLength),
-  /** Manual keep-out rectangles, wall-local metres. */
-  keepOut: z.array(KeepOutZone).default([]),
   /** Which face of the wall the pipe sits on. */
   side: z.enum(['front', 'back']).default('front'),
+  /**
+   * Stand-off between the wall face and the pipe, m. Zero means the pipe lies
+   * directly on the plaster, which is how it is fixed on site; raise it for a
+   * circuit carried on rails or clips in front of the face. Drawing only — the
+   * heat calculation is governed by `coverThickness`.
+   */
+  wallOffset: z.number().min(0).default(DEFAULT_WALL_OFFSET),
   exposure: Exposure.default('auto'),
   /** Line colour for this circuit — one hue per circuit. */
   color: z.string().default('#e0523f'),
@@ -126,20 +203,42 @@ export const HeatingCircuitNode = BaseNode.extend({
 export type HeatingCircuitNode = z.infer<typeof HeatingCircuitNode>
 
 /**
+ * How the manifold is fixed: `wall` is the manifold held in console brackets
+ * screwed to a wall, `floor` the cabinet standing on its own feet. The value
+ * picks the model that is drawn and, with it, where the connection pipes
+ * arrive — see `plugin/models`.
+ */
+export const ManifoldMount = z.enum(MANIFOLD_MOUNTS)
+export type ManifoldMount = z.infer<typeof ManifoldMount>
+
+/**
  * The heating manifold (Heizkreisverteiler) — one per project.
  *
- * Plugin API v1 has no project-level store, so the manifold position lives in a
- * node like everything else that has to survive a save. It is a marker: the
- * connection length of each circuit is entered by hand, per the planning
- * convention of measuring the actual pipe route rather than a straight line.
+ * A child of the wall it hangs on, the way the host hosts anything on a wall:
+ * doors, windows, shelves, mirrors. That buys the same three things it buys a
+ * shelf — the wall's local frame, moving with the wall, and a placement that
+ * cannot end up anywhere but on a wall — and it is the same frame the circuits
+ * already sit in, so the pipes and the thing they run to are measured alike.
+ *
+ * `position` is therefore wall-local metres: `x` along the wall from its start,
+ * `y` up from the floor to the unit's underside, `z` across it. Both mounting
+ * types go on a wall; `mount` picks which unit is drawn, and it is a setting
+ * made after placing, not a second kind of object.
+ *
+ * Plugin API v1 has no project-level store, so the project's waste allowance
+ * rides along here — the manifold is the one node there is exactly one of.
  */
 export const ManifoldNode = BaseNode.extend({
   id: objectId('heatingmanifold'),
   type: nodeType('wandheizung:manifold'),
+  /** Wall-local: along the wall, up from the floor, across the wall. */
   position: z.tuple([z.number(), z.number(), z.number()]).default([0, 0, 0]),
+  /** Zero on the front face, half a turn on the back — see `seatOnWall`. */
   rotation: z.tuple([z.number(), z.number(), z.number()]).default([0, 0, 0]),
-  /** Cabinet width / height / depth in m, for the marker box. */
-  size: z.tuple([z.number(), z.number(), z.number()]).default([0.6, 0.7, 0.12]),
+  /** Wall-bracket manifold or floor-standing cabinet. */
+  mount: ManifoldMount.default(DEFAULT_MOUNT),
+  /** Which face of the wall it hangs on. */
+  side: z.enum(['front', 'back']).default('front'),
   /**
    * Waste allowance on the project's total pipe length, as a fraction. Lives
    * here because the manifold is the one node that is per-project, and plugin
@@ -150,8 +249,37 @@ export const ManifoldNode = BaseNode.extend({
 
 export type ManifoldNode = z.infer<typeof ManifoldNode>
 
+/**
+ * A connection pipe (Verbindungsrohr): the Vorlauf and Rücklauf run that ties
+ * one heating circuit to the manifold.
+ *
+ * Laid out automatically — placing the manifold creates one of these per
+ * circuit, and removing it takes them away again. Nothing about the route is
+ * stored: like the circuit's own meander it is derived from the circuit, the
+ * wall under it and the manifold position, so it can never go stale. What is
+ * stored is only which two things this pipe joins.
+ *
+ * The node is a child of the *level*, not of the wall or the manifold, because
+ * it spans both: one end is fixed to a wall, the other to the manifold, and the
+ * level is the frame the two have in common.
+ */
+export const ConnectionNode = BaseNode.extend({
+  id: objectId('heatingconnection'),
+  type: nodeType('wandheizung:connection'),
+  /** Always the level origin — the run carries its own coordinates. */
+  position: z.tuple([z.number(), z.number(), z.number()]).default([0, 0, 0]),
+  /** The circuit this pipe feeds. */
+  circuitId: z.string(),
+  /** The manifold it feeds it from. */
+  manifoldId: z.string(),
+})
+
+export type ConnectionNode = z.infer<typeof ConnectionNode>
+
 export const CIRCUIT_KIND = 'wandheizung:heatingCircuit'
 export const MANIFOLD_KIND = 'wandheizung:manifold'
+export const CONNECTION_KIND = 'wandheizung:connection'
+export const KEEPOUT_KIND = 'wandheizung:keepOut'
 
 /**
  * Circuit colours, handed out by strip index. Distinct hues at similar

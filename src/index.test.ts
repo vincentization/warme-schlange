@@ -8,6 +8,8 @@ describe('Wandheizung plugin manifest', () => {
     expect(wandheizungPlugin.nodes?.map((definition) => definition.kind)).toEqual([
       'wandheizung:heatingCircuit',
       'wandheizung:manifold',
+      'wandheizung:connection',
+      'wandheizung:keepOut',
     ])
   })
 
@@ -21,5 +23,13 @@ describe('Wandheizung plugin manifest', () => {
     const circuit = wandheizungPlugin.nodes?.[0] as Record<string, unknown>
     expect(circuit.geometry).toBeTypeOf('function')
     expect(circuit.geometryKey).toBeUndefined()
+  })
+
+  test('a connection rebuilds from two other nodes, so it must not cache either', () => {
+    // Same reason as the circuit, twice over: the route hangs off the circuit
+    // *and* the manifold, neither of which is this node.
+    const connection = wandheizungPlugin.nodes?.[2] as Record<string, unknown>
+    expect(connection.geometry).toBeTypeOf('function')
+    expect(connection.geometryKey).toBeUndefined()
   })
 })

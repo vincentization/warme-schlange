@@ -29,6 +29,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "demo": "vite-node examples/demo.ts",
+    "bake:models": "node scripts/bake-manifold-models.mjs",
     "sync:editor": "node scripts/sync-editor.mjs"
   },
   "peerDependencies": {

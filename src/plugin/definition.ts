@@ -1,11 +1,30 @@
-import type { GeometryContext, NodeDefinition } from '@pascal-app/core'
+import type { GeometryContext, NodeDefinition, WallNode } from '@pascal-app/core'
 import { DEFAULT_LAYOUT, DEFAULT_PROJECT, DEFAULT_THERMAL } from '../calc'
-import { manifoldGeometry, pipeGeometry } from './geometry'
+import { connectionGeometry, manifoldGeometry, pipeGeometry } from './geometry'
+import { keepOutHandles, keepOutGeometry } from './keepout'
+import { DEFAULT_MOUNT, MANIFOLD_MOUNTS } from './models'
 import { circuitParametrics } from './parametrics'
-import { CIRCUIT_KIND, HeatingCircuitNode, MANIFOLD_KIND, ManifoldNode } from './schema'
+import {
+  CIRCUIT_KIND,
+  CONNECTION_KIND,
+  ConnectionNode,
+  DEFAULT_KEEPOUT_HEIGHT,
+  DEFAULT_KEEPOUT_WIDTH,
+  DEFAULT_MOUNT_HEIGHT,
+  DEFAULT_WALL_OFFSET,
+  HeatingCircuitNode,
+  KEEPOUT_KIND,
+  KEEPOUT_REASONS,
+  KeepOutNode,
+  MANIFOLD_KIND,
+  MIN_KEEPOUT_SIZE,
+  ManifoldNode,
+} from './schema'
 
 type CircuitDefinition = NodeDefinition<typeof HeatingCircuitNode> & Record<string, unknown>
 type ManifoldDefinition = NodeDefinition<typeof ManifoldNode> & Record<string, unknown>
+type ConnectionDefinition = NodeDefinition<typeof ConnectionNode> & Record<string, unknown>
+type KeepOutDefinition = NodeDefinition<typeof KeepOutNode> & Record<string, unknown>
 
 /**
  * The heating-circuit node.
@@ -37,10 +56,13 @@ export const circuitDefinition: CircuitDefinition = {
     stripCount: 1,
     edgeMargin: DEFAULT_LAYOUT.edgeMargin,
     spacing: DEFAULT_LAYOUT.spacing,
+    pattern: DEFAULT_LAYOUT.pattern,
+    runDirection: DEFAULT_LAYOUT.runDirection,
+    connectionCorner: DEFAULT_LAYOUT.connectionCorner,
     maxCircuitLength: DEFAULT_LAYOUT.maxCircuitLength,
     connectionLength: DEFAULT_LAYOUT.connectionLength,
-    keepOut: [],
     side: 'front',
+    wallOffset: DEFAULT_WALL_OFFSET,
     exposure: 'auto',
     color: '#e0523f',
     ...DEFAULT_THERMAL,
@@ -70,11 +92,101 @@ export const circuitDefinition: CircuitDefinition = {
   },
 }
 
-/** The manifold marker — one per project, positioned in the scene. */
+/**
+ * The manifold — one per project, and a thing that hangs on a wall.
+ *
+ * It is hosted the way the host hosts doors, windows, shelves and mirrors: a
+ * child of its wall, positioned in the wall's frame, placed and moved by tools
+ * that follow a wall under the pointer. Three declarations do that, and they
+ * belong together:
+ *
+ *   • `hostable.parents: ['wall']` and `surfaceRole: 'wall'` state it,
+ *   • `tool` and `affordanceTools.move` are the two gestures that carry it out,
+ *   • and `capabilities.movable` is deliberately **absent** — declaring it
+ *     would hand moving to the host's generic planar mover, which slides a node
+ *     over the floor and would happily take this one off its wall.
+ *
+ * `mount` picks which of the two units is drawn. It is a setting made after
+ * placing, not a second kind of object: both go on a wall, and both are real
+ * meshes, so the node needs no dimensions of its own — see `plugin/models`.
+ */
 export const manifoldDefinition: ManifoldDefinition = {
   kind: MANIFOLD_KIND,
   schemaVersion: 1,
   schema: ManifoldNode,
+  category: 'analysis',
+  surfaceRole: 'wall',
+
+  defaults: () => ({
+    object: 'node',
+    parentId: null,
+    visible: true,
+    metadata: {},
+    position: [0, DEFAULT_MOUNT_HEIGHT, 0],
+    rotation: [0, 0, 0],
+    mount: DEFAULT_MOUNT,
+    side: 'front',
+    wasteFactor: DEFAULT_PROJECT.wasteFactor,
+  }),
+
+  capabilities: {
+    // No `movable`: moving is the wall gesture below, not a slide over the
+    // floor. `isRegistryMovable` picks the kind up through `affordanceTools`.
+    rotatable: { axes: ['y'] },
+    selectable: { hitVolume: 'bbox' },
+    deletable: true,
+    duplicable: false,
+    /** Only ever on a wall — both mounting types. */
+    hostable: { parents: ['wall'], align: 'face' },
+    /** Created by its own build tool, not dropped as a finished instance. */
+    drawTool: true,
+  },
+
+  parametrics: {
+    groups: [
+      {
+        label: 'Verteiler',
+        fields: [
+          { key: 'mount', kind: 'enum', options: MANIFOLD_MOUNTS, display: 'segmented' },
+          { key: 'side', kind: 'enum', options: ['front', 'back'], display: 'segmented' },
+          { key: 'wasteFactor', kind: 'number', min: 0, max: 0.5, step: 0.01 },
+        ],
+      },
+    ],
+  },
+
+  geometry: (node) => manifoldGeometry(node),
+  // The drawing is the model and nothing else — where it hangs is the node's
+  // transform, which moves the group rather than rebuilding its contents.
+  geometryKey: (node) => node.mount,
+  tool: () => import('./wall-tool'),
+  affordanceTools: { move: () => import('./manifold-move-tool') },
+  // Placing the manifold is what brings the connection pipes into being; the
+  // same system keeps the floor cabinet on the floor. See `manifold-system`.
+  system: { module: () => import('./manifold-system'), priority: 6 },
+
+  presentation: {
+    label: 'Heizkreisverteiler',
+    description: 'Heizkreisverteiler an einer Wand — Wand- oder Bodenmontage.',
+    icon: { kind: 'iconify', name: 'lucide:layout-grid' },
+    hidden: true,
+  },
+}
+
+/**
+ * The connection pipe between one circuit and the manifold.
+ *
+ * Derived, not drawn: `connection-system` creates one per circuit as soon as a
+ * manifold exists and removes it again when either end goes away. That is why
+ * it is neither movable nor deletable on its own — the way to get rid of it is
+ * to get rid of the circuit or the manifold. Like the circuit it declares no
+ * `geometryKey`: the route depends on two other nodes, and a key over this one
+ * would skip the rebuild when either of them moves.
+ */
+export const connectionDefinition: ConnectionDefinition = {
+  kind: CONNECTION_KIND,
+  schemaVersion: 1,
+  schema: ConnectionNode,
   category: 'analysis',
 
   defaults: () => ({
@@ -83,38 +195,122 @@ export const manifoldDefinition: ManifoldDefinition = {
     visible: true,
     metadata: {},
     position: [0, 0, 0],
-    rotation: [0, 0, 0],
-    size: [0.6, 0.7, 0.12],
-    wasteFactor: DEFAULT_PROJECT.wasteFactor,
+    circuitId: '',
+    manifoldId: '',
   }),
 
   capabilities: {
-    movable: { axes: ['x', 'z'], gridSnap: true },
-    rotatable: { axes: ['y'] },
+    // Hit the tube itself, not its box: a run crossing a room diagonally has a
+    // bounding box the size of the room, and it would swallow every click
+    // meant for what is behind it.
+    selectable: { hitVolume: 'mesh' },
+    deletable: false,
+    duplicable: false,
+    groupable: false,
+  },
+
+  geometry: (node, ctx: GeometryContext) => connectionGeometry(node, ctx),
+
+  presentation: {
+    label: 'Anbindung',
+    description: 'Vor- und Rücklauf vom Heizkreis zum Verteiler.',
+    icon: { kind: 'iconify', name: 'lucide:git-merge' },
+    hidden: true,
+  },
+
+  mcp: {
+    description:
+      'The pair of connection pipes (Vorlauf / Rücklauf) joining one wall-heating circuit to the manifold on the shortest route. Created automatically.',
+  },
+}
+
+/**
+ * A keep-out zone — a rectangle of wall the pipe must go round.
+ *
+ * A node rather than a field on the circuit, and everything below follows from
+ * that one decision. It is a *thing on the wall*, so it is placed by pointing
+ * at a wall, resized by dragging its edges, selected, duplicated and deleted
+ * like anything else — and because it belongs to the wall rather than to one
+ * circuit, every circuit on that wall avoids it without being told, and
+ * re-splitting a wall into strips cannot lose it.
+ *
+ * Placement and moving mirror the manifold exactly (`tool` + `affordanceTools`
+ * with no `capabilities.movable`, so the host's floor-sliding mover keeps its
+ * hands off), and `handles` is what a window uses: four edge arrows, each
+ * anchored on the opposite edge. Nothing about a zone is edited in the plugin
+ * panel — `parametrics` puts its size and its reason in the host's own
+ * inspector and floating menu, where every other object's settings live.
+ */
+export const keepOutDefinition: KeepOutDefinition = {
+  kind: KEEPOUT_KIND,
+  schemaVersion: 1,
+  schema: KeepOutNode,
+  category: 'analysis',
+  surfaceRole: 'wall',
+
+  defaults: () => ({
+    object: 'node',
+    parentId: null,
+    visible: true,
+    metadata: {},
+    position: [0, 0, 0],
+    width: DEFAULT_KEEPOUT_WIDTH,
+    height: DEFAULT_KEEPOUT_HEIGHT,
+    reason: 'other',
+  }),
+
+  capabilities: {
+    // No `movable`: moving is the wall gesture, not a slide over the floor.
+    // `isRegistryMovable` picks the kind up through `affordanceTools`.
     selectable: { hitVolume: 'bbox' },
     deletable: true,
-    duplicable: false,
+    // Worth duplicating — a row of identical cupboards is a row of identical
+    // zones, and the copy lands on the same wall ready to be dragged along it.
+    duplicable: true,
+    groupable: false,
+    /** Only ever on a wall: it describes a piece of one. */
+    hostable: { parents: ['wall'], align: 'face' },
+    /** Created by its own build tool, not dropped as a finished instance. */
+    drawTool: true,
   },
 
   parametrics: {
     groups: [
       {
-        label: 'Verteiler',
+        label: 'Sperrzone',
         fields: [
-          { key: 'position', kind: 'vec3' },
-          { key: 'wasteFactor', kind: 'number', min: 0, max: 0.5, step: 0.01 },
+          { key: 'width', kind: 'number', unit: 'm', min: MIN_KEEPOUT_SIZE, max: 20, step: 0.05 },
+          { key: 'height', kind: 'number', unit: 'm', min: MIN_KEEPOUT_SIZE, max: 10, step: 0.05 },
+          { key: 'reason', kind: 'enum', options: [...KEEPOUT_REASONS] },
         ],
       },
     ],
   },
 
-  geometry: (node) => manifoldGeometry(node),
-  geometryKey: (node) => node.size.join(':'),
+  // The panel is its own size and nothing else, so the wall's thickness is all
+  // the context it needs — and that arrives as `ctx.parent`. Note the
+  // deliberate absence of `geometryKey`: the panel stands off the wall by half
+  // its thickness, which is a property of the *parent*, and a key over this
+  // node alone would skip the rebuild when the wall is thickened or the zone
+  // moves to a wall of another thickness. Same reasoning as the circuit's.
+  geometry: (node, ctx: GeometryContext) =>
+    keepOutGeometry(node, (ctx.parent as unknown as WallNode | null) ?? null),
+  handles: keepOutHandles,
+  tool: () => import('./keepout-tool'),
+  affordanceTools: { move: () => import('./keepout-move-tool') },
+  // Carries zones saved under the old schema over, and holds every zone inside
+  // the wall it describes — see `keepout-system`.
+  system: { module: () => import('./keepout-system'), priority: 4 },
 
   presentation: {
-    label: 'Heizkreisverteiler',
-    description: 'Position des Heizkreisverteilers im Projekt.',
-    icon: { kind: 'iconify', name: 'lucide:layout-grid' },
+    label: 'Sperrzone',
+    description: 'Fläche auf einer Wand, die von Heizrohr frei bleibt.',
+    icon: { kind: 'iconify', name: 'lucide:square-dashed' },
     hidden: true,
+  },
+
+  mcp: {
+    description:
+      'A keep-out zone on a wall: a rectangle of wall surface that wall-heating pipe must avoid — behind a fitted cupboard, a sanitary fixture or a run of conduit. Child of a wall node, and respected by every heating circuit on that wall.',
   },
 }

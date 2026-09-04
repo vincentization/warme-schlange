@@ -1,0 +1,93 @@
+import type { AnyNode, AnyNodeId, WallNode } from '@pascal-app/core'
+import { describe, expect, test } from 'vitest'
+import { summarizeProject } from './project'
+import { ConnectionNode, HeatingCircuitNode, ManifoldNode } from './schema'
+
+/** A level, a wall on it, one circuit, and optionally the manifold on the
+ * far end of that same wall. */
+function nodesOf({ manifold = true }: { manifold?: boolean } = {}) {
+  const level = {
+    id: 'level_0',
+    type: 'level',
+    object: 'node',
+    parentId: null,
+    children: ['wall_1'],
+    level: 0,
+  } as unknown as AnyNode
+
+  const wall = {
+    id: 'wall_1',
+    type: 'wall',
+    object: 'node',
+    parentId: 'level_0',
+    visible: true,
+    metadata: {},
+    children: [],
+    start: [0, 0],
+    end: [5, 0],
+    height: 2.5,
+    thickness: 0.2,
+    frontSide: 'unknown',
+    backSide: 'unknown',
+  } as unknown as WallNode
+
+  const circuit = HeatingCircuitNode.parse({ id: 'heatingcircuit_1', parentId: 'wall_1' })
+  const nodes: Record<string, AnyNode> = {
+    level_0: level,
+    wall_1: wall as unknown as AnyNode,
+    [circuit.id]: circuit as unknown as AnyNode,
+  }
+
+  if (manifold) {
+    // Hung on the wall itself, as a manifold always is — at the far end from
+    // where the circuit's meander starts.
+    const bar = ManifoldNode.parse({
+      id: 'heatingmanifold_1',
+      parentId: 'wall_1',
+      position: [4.5, 0.8, 0.16],
+    })
+    const connection = ConnectionNode.parse({
+      id: 'heatingconnection_1',
+      parentId: 'level_0',
+      circuitId: circuit.id,
+      manifoldId: bar.id,
+    })
+    nodes[bar.id] = bar as unknown as AnyNode
+    nodes[connection.id] = connection as unknown as AnyNode
+  }
+
+  return nodes as Record<AnyNodeId, AnyNode>
+}
+
+describe('summarizeProject', () => {
+  test('each row carries the measured run to the manifold', () => {
+    const summary = summarizeProject(nodesOf())
+    const row = summary.rows[0]
+
+    expect(row).toBeDefined()
+    // Two runs across most of a 5 m wall.
+    expect(row?.connectionLength).toBeGreaterThan(2)
+  })
+
+  test('the order quantity is laid pipe plus connections plus waste', () => {
+    const summary = summarizeProject(nodesOf())
+
+    expect(summary.connectionLength).toBeCloseTo(
+      summary.rows.reduce((sum, row) => sum + row.connectionLength, 0),
+      9,
+    )
+    expect(summary.totalPipeLength).toBeCloseTo(
+      (summary.plan.pipeLength + summary.connectionLength) * (1 + summary.wasteFactor),
+      9,
+    )
+    expect(summary.totalPipeLength).toBeGreaterThan(summary.plan.pipeLengthWithWaste)
+  })
+
+  test('without a manifold nothing is connected and the total is the laid pipe', () => {
+    const summary = summarizeProject(nodesOf({ manifold: false }))
+
+    expect(summary.connectionLength).toBe(0)
+    expect(summary.rows[0]?.connectionLength).toBe(0)
+    expect(summary.totalPipeLength).toBeCloseTo(summary.plan.pipeLengthWithWaste, 9)
+  })
+})

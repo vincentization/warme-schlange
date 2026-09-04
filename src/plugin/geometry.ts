@@ -1,13 +1,16 @@
-import type { AnyNode, AnyNodeId, GeometryContext, WallNode } from '@pascal-app/core'
 import {
-  BufferGeometry,
+  type AnyNode,
+  type AnyNodeId,
+  DEFAULT_WALL_THICKNESS,
+  type GeometryContext,
+  getWallThickness,
+  type WallNode,
+} from '@pascal-app/core'
+import {
   Color,
   CurvePath,
-  Float32BufferAttribute,
   Group,
-  LineBasicMaterial,
   LineCurve3,
-  LineSegments,
   Mesh,
   MeshStandardMaterial,
   QuadraticBezierCurve3,
@@ -16,22 +19,18 @@ import {
   Vector3,
 } from 'three'
 import type { Polyline } from '../calc'
+import {
+  type ConnectionRoutes,
+  FLOW_COLOR,
+  manifoldPortsLocal,
+  pipeDepth,
+  type Point3,
+  resolveConnection,
+  RETURN_COLOR,
+} from './connection'
+import { manifoldModelGeometry } from './models'
 import { resolveCircuit } from './resolve'
-import type { HeatingCircuitNode } from './schema'
-
-/** Default when the wall does not state a thickness, m. */
-const DEFAULT_WALL_THICKNESS = 0.2
-
-/**
- * Air gap between the wall face and the pipe, m.
- *
- * The pipe is drawn lying *on* the plaster surface, touching it — that is what
- * a wall-heating circuit looks like on site, before it is plastered over. A
- * tube tangent to the wall plane would be coplanar with it along its contact
- * line and flicker (z-fighting), so it is lifted by a hair. It changes only
- * the drawing depth; the thermal calculation still uses the real cover.
- */
-const SURFACE_CLEARANCE = 0.001
+import type { ConnectionNode, HeatingCircuitNode, ManifoldNode } from './schema'
 
 /** Faces around the tube's circumference. Eight reads round at pipe scale. */
 const RADIAL_SEGMENTS = 8
@@ -41,6 +40,12 @@ const SEGMENT_LENGTH = 0.03
 
 /** Floor for very short runs, so a stub is still round. */
 const MIN_TUBULAR_SEGMENTS = 24
+
+/** Radius of the dot marking a manifold bar, m. */
+const PORT_MARKER_RADIUS = 0.02
+
+/** Nickel-plated brass, which is what a manifold is made of. */
+const MANIFOLD_COLOR = '#b9bec6'
 
 /** Below this a segment or a turn counts as nothing. */
 const EPS = 1e-9
@@ -69,15 +74,50 @@ export function pipeGeometry(node: HeatingCircuitNode, ctx: GeometryContext): Gr
   if (!resolved || resolved.circuit.polyline.length < 2) return group
 
   const wall = ctx.parent as unknown as WallNode | null
-  const thickness = wall?.thickness ?? DEFAULT_WALL_THICKNESS
+  // Through the host's own accessor, so a wall that states no thickness gets
+  // the same fallback the wall mesh is built with — read it as anything else
+  // and the pipe floats in front of the face by half the difference.
+  const thickness = wall ? getWallThickness(wall) : DEFAULT_WALL_THICKNESS
   const radius = node.pipeOuterDiameter / 2
 
-  // Centreline of a pipe resting on the plaster surface of the face the user
-  // picked: half the wall, then the pipe's own radius on top of it.
-  const depth = thickness / 2 + radius + SURFACE_CLEARANCE
-  const z = node.side === 'back' ? -depth : depth
+  // The connection pipes start where this run ends, so both read the depth
+  // from the same place — see `pipeDepth`.
+  const z = pipeDepth(node, thickness)
 
   group.add(buildPipe(resolved.circuit.polyline, z, radius, node.color))
+  return group
+}
+
+/**
+ * The two runs from a circuit to the manifold, drawn in level coordinates.
+ *
+ * Vorlauf red, Rücklauf blue, as the trade draws them — the circuit's own hue
+ * stays on the meander, where it tells circuits apart. Both runs are as thick
+ * as the circuit's pipe, because they are the same pipe.
+ */
+export function connectionGeometry(node: ConnectionNode, ctx: GeometryContext): Group {
+  const group = new Group()
+  group.name = 'wandheizung:connection'
+
+  const resolved = resolveConnection(
+    node,
+    (id: AnyNodeId) => ctx.resolve(id) as AnyNode | undefined,
+    (wall: WallNode) =>
+      (wall.children ?? [])
+        .map((id) => ctx.resolve(id as AnyNodeId) as AnyNode | undefined)
+        .filter((child): child is AnyNode => child !== undefined),
+  )
+  if (!resolved) return group
+
+  const runs: Array<[keyof ConnectionRoutes, string, string]> = [
+    ['flow', FLOW_COLOR, 'wandheizung:flow'],
+    ['ret', RETURN_COLOR, 'wandheizung:return'],
+  ]
+  for (const [key, color, name] of runs) {
+    const points = resolved.routes[key].map((p: Point3) => new Vector3(p.x, p.y, p.z))
+    group.add(buildTube(points, resolved.radius, color, name))
+  }
+
   return group
 }
 
@@ -88,9 +128,9 @@ export function pipeGeometry(node: HeatingCircuitNode, ctx: GeometryContext): Gr
  * segment density — at 3 cm a 180° return bend still comes out round, and the
  * cost stays linear in pipe length rather than in vertex count.
  */
-function buildPipe(polyline: Polyline, z: number, radius: number, color: string): Group {
+function buildTube(points: Vector3[], radius: number, color: string, name: string): Group {
   const group = new Group()
-  const curve = pipeCurve(polyline, z)
+  const curve = pipeCurve(points)
   const segments = Math.max(
     MIN_TUBULAR_SEGMENTS,
     Math.ceil(curve.getLength() / SEGMENT_LENGTH),
@@ -103,7 +143,7 @@ function buildPipe(polyline: Polyline, z: number, radius: number, color: string)
   })
 
   const tube = new Mesh(new TubeGeometry(curve, segments, radius, RADIAL_SEGMENTS, false), material)
-  tube.name = 'wandheizung:pipe'
+  tube.name = name
   group.add(tube)
 
   // A tube is an open cylinder: without caps you look into the hollow ends
@@ -112,29 +152,39 @@ function buildPipe(polyline: Polyline, z: number, radius: number, color: string)
   for (const end of [curve.getPoint(0), curve.getPoint(1)]) {
     const sphere = new Mesh(cap, material)
     sphere.position.copy(end)
-    sphere.name = 'wandheizung:pipe-end'
+    sphere.name = `${name}-end`
     group.add(sphere)
   }
 
   return group
 }
 
+/** The laid meander: a wall-local polyline, all of it at the same depth. */
+function buildPipe(polyline: Polyline, z: number, radius: number, color: string): Group {
+  return buildTube(
+    polyline.map((point) => new Vector3(point.u, point.v, z)),
+    radius,
+    color,
+    'wandheizung:pipe',
+  )
+}
+
 /**
- * The pipe centreline as a smooth curve at depth `z`.
+ * The pipe centreline as a smooth curve.
  *
  * The planner returns square corners — a run up, a step across, a run down.
  * Real pipe cannot do that, so every corner is rounded into the longest bend
  * the two adjacent segments allow: cut back half of the shorter one and sweep
  * a quadratic through the corner, which meets both straights tangentially. On
  * a meander that consumes the whole step between two runs and the turn comes
- * out as the 180° bend it is on the wall, with the spacing as its diameter.
+ * out as the 180° bend it is on the wall, with the spacing as its diameter. A
+ * straight connection run has no corner to round and passes through as it is.
  */
-function pipeCurve(polyline: Polyline, z: number): CurvePath<Vector3> {
+function pipeCurve(source: Vector3[]): CurvePath<Vector3> {
   // Drop points repeating the one before them: a zero-length segment has no
   // direction, and the corner maths below divides by its length.
   const points: Vector3[] = []
-  for (const point of polyline) {
-    const next = new Vector3(point.u, point.v, z)
+  for (const next of source) {
     const last = points[points.length - 1]
     if (!last || last.distanceTo(next) > EPS) points.push(next)
   }
@@ -173,40 +223,47 @@ function pipeCurve(polyline: Polyline, z: number): CurvePath<Vector3> {
 }
 
 /**
- * Marker box for the manifold. Deliberately plain — it exists so the manifold
- * position is visible in the scene and persists with the project.
+ * The manifold itself: the bracket-mounted set or the cabinet, whichever the
+ * node's `mount` asks for.
+ *
+ * The mesh comes out of `plugin/models` — the two example units, baked from
+ * their STL exports into a compact indexed net. Drawing the real thing rather
+ * than a box is not decoration: the cabinet is 0.51 × 0.70 m and 0.12 m deep,
+ * and whether that fits between a door and a corner is a question the plan has
+ * to be able to answer.
+ *
+ * Nothing is placed here. The model is baked with its origin centred over the
+ * footprint, its underside on `y = 0` and its front towards `+z`, and the node
+ * carries the rest: it is a child of its wall, positioned in the wall's frame
+ * and turned half round on the back face. Height included — the cabinet's zero
+ * puts it on the floor, the wall unit's is how high it hangs.
  */
-export function manifoldGeometry(node: { size: [number, number, number] }): Group {
+export function manifoldGeometry(node: Pick<ManifoldNode, 'mount'>): Group {
   const group = new Group()
-  const [width, height, depth] = node.size
-  const hw = width / 2
-  const hd = depth / 2
+  group.name = 'wandheizung:manifold'
 
-  const corners: Array<[number, number]> = [
-    [-hw, -hd],
-    [hw, -hd],
-    [hw, hd],
-    [-hw, hd],
-  ]
+  const body = new Mesh(
+    manifoldModelGeometry(node.mount),
+    new MeshStandardMaterial({ color: new Color(MANIFOLD_COLOR), metalness: 0.6, roughness: 0.4 }),
+  )
+  body.name = 'wandheizung:manifold-body'
+  body.castShadow = true
+  body.receiveShadow = true
+  group.add(body)
 
-  // Each pair of consecutive numbers is one segment: bottom ring, top ring,
-  // and the four uprights.
-  const positions: number[] = []
-  for (let i = 0; i < 4; i++) {
-    const [ax, az] = corners[i] as [number, number]
-    const [bx, bz] = corners[(i + 1) % 4] as [number, number]
-    positions.push(ax, 0, az, bx, 0, bz)
-    positions.push(ax, height, az, bx, height, bz)
-    positions.push(ax, 0, az, ax, height, az)
+  // The two bars the connection pipes run to, so it is visible where they
+  // attach and which one is which.
+  const ports = manifoldPortsLocal(node)
+  const marker = new SphereGeometry(PORT_MARKER_RADIUS, 12, 12)
+  for (const [port, color, name] of [
+    [ports.flow, FLOW_COLOR, 'wandheizung:manifold-flow'],
+    [ports.ret, RETURN_COLOR, 'wandheizung:manifold-return'],
+  ] as Array<[typeof ports.flow, string, string]>) {
+    const dot = new Mesh(marker, new MeshStandardMaterial({ color: new Color(color) }))
+    dot.position.set(port.x, port.y, port.z)
+    dot.name = name
+    group.add(dot)
   }
 
-  const geometry = new BufferGeometry()
-  geometry.setAttribute('position', new Float32BufferAttribute(positions, 3))
-  const material = new LineBasicMaterial({ color: new Color('#c8452e') })
-  material.toneMapped = false
-
-  const box = new LineSegments(geometry, material)
-  box.name = 'wandheizung:manifold'
-  group.add(box)
   return group
 }

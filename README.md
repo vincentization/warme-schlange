@@ -4,8 +4,9 @@ Ein Plugin für den [Pascal Editor](https://github.com/pascalorg/editor) zur Pla
 von **Wandheizungen mit Aluverbundrohr** (16 × 2 mm).
 
 Wand auswählen → Kreise anlegen. Das Plugin ermittelt die belegbare Fläche,
-verlegt einen vertikalen Mäander, teilt bei Überlänge in Streifen auf und rechnet
-Rohrbedarf und Heizleistung nach EN 1264.
+verlegt Mäander oder Schnecke — senkrecht oder waagerecht, angeschlossen an einer
+wählbaren Ecke —, teilt bei Überlänge in Streifen auf und rechnet Rohrbedarf und
+Heizleistung nach EN 1264.
 
 ## Aufbau
 
@@ -13,27 +14,43 @@ Die Trennung ist die zentrale Entwurfsentscheidung:
 
 ```
 src/calc/     reines TypeScript — kein React, kein three.js, kein Pascal
-              Mäandergenerierung, Rohrlängen, Heizleistung. Unit-getestet.
+              Mustergenerierung, Rohrlängen, Heizleistung. Unit-getestet.
 src/plugin/   dünner Adapter: Zod-Schema, Geometrie, Panel, Inspektor
 ```
 
 `src/calc` kennt den Editor nicht. Es rechnet auf `WallInput` — Länge, Höhe,
 Öffnungen, Sperrzonen — und liefert Polylinien und Zahlen zurück. Damit ist die
-gesamte Planungslogik ohne Canvas testbar (`npm test`, 94 Tests), und `src/plugin`
+gesamte Planungslogik ohne Canvas testbar (`npm test`, 209 Tests), und `src/plugin`
 bleibt Übersetzung zwischen Szenengraph und Rechenkern.
 
 | Datei | Aufgabe |
 |---|---|
 | `calc/area.ts` | Belegbare Fläche: Region minus Öffnungen minus Sperrzonen |
-| `calc/meander.ts` | Vertikaler Mäander, Verlegelänge |
+| `calc/frame.ts` | Verlegerichtung und Anschlussecke als Koordinatenwechsel |
+| `calc/meander.ts` | Bahnpositionen, Mäanderfaltung, Verlegelänge |
+| `calc/corridor.ts` | Rückführungsspur am Anschlussrand, Umfahrung von Türen |
+| `calc/pattern.ts` | Mäander bzw. Schnecke über die Felder eines Kreises |
 | `calc/heat.ts` | Heizleistung, Oberflächentemperatur, Rückseitenverlust |
 | `calc/plan.ts` | Streifenaufteilung, Kreise, Warnungen, Projektsumme |
 | `plugin/schema.ts` | Node-Schemata (Zod) |
 | `plugin/wall-adapter.ts` | Wall-Node + Öffnungen → `WallInput` |
 | `plugin/resolve.ts` | Ein Kreis-Node → geplanter Kreis |
 | `plugin/geometry.ts` | Polylinie → Rohr als 3D-Tube auf der Wandfläche |
+| `plugin/connection.ts` | Wandrahmen, Verteileranschlüsse, Anbindeleitungen |
+| `plugin/models/` | Gebackene Netze der beiden Verteiler, Wand und Boden |
+| `plugin/mounting.ts` | Sitz des Verteilers an einer Wand |
+| `plugin/keepout.ts` | Sperrzone: Sitz, Panel, Kantengriffe |
+| `plugin/wall-ride.tsx` | Die Wandgeste, die sich alle Wandobjekte teilen |
+| `plugin/wall-tool.tsx` | Verteiler setzen und verschieben |
+| `plugin/manifold-move-tool.tsx` | Dieselbe Geste als Move-Affordance |
+| `plugin/keepout-tool.tsx` | Sperrzone setzen |
+| `plugin/keepout-move-tool.tsx` | Dieselbe Geste als Move-Affordance |
 | `plugin/system.tsx` | Neuberechnung bei Wandänderung |
-| `plugin/panel.tsx` | Panel: Kreise anlegen, Sperrzonen, Tabelle |
+| `plugin/keepout-system.tsx` | Sperrzonen: Altbestand überführen, in der Wand halten |
+| `plugin/manifold-system.tsx` | System des Verteilers: Bodenschrank und Anbindungen |
+| `plugin/connection-system.tsx` | Anbindungen anlegen, entfernen, nachziehen |
+| `plugin/panel.tsx` | Panel: Kreise anlegen, Tabelle, Projektsumme |
+| `plugin/library.tsx` | Objektbibliothek: Verteiler und Sperrzone setzen |
 
 ## Node-Typen
 
@@ -43,9 +60,36 @@ vertikalen Streifen der Wand er belegt. Dadurch kann sich jeder Kreis allein aus
 der Wand neu berechnen — der Rohrverlauf wird nie gespeichert und kann darum nicht
 veralten.
 
-**`wandheizung:manifold`** — der Heizkreisverteiler, einer pro Projekt. Marker mit
-Position; trägt zusätzlich den projektweiten Verschnittzuschlag, weil Plugin-API v1
-keinen anderen persistenten Ort für Projekteinstellungen bietet.
+**`wandheizung:manifold`** — der Heizkreisverteiler, einer pro Projekt, **Kind
+einer Wand** wie Tür, Fenster und Regal. Speichert nur seinen Platz an der Wand
+(`position` wandlokal, `side`) und die Montageart (`mount`); Gerät, Abmessungen
+und die beiden Balken kommen aus dem Modell, das `mount` auswählt — ein Verteiler
+kann also keine Maße tragen, die seine Darstellung nicht hat. Trägt zusätzlich
+den projektweiten Verschnittzuschlag, weil Plugin-API v1 keinen anderen
+persistenten Ort für Projekteinstellungen bietet.
+
+**`wandheizung:connection`** — die Anbindeleitung eines Kreises: Vorlauf und
+Rücklauf zum Verteiler. Wird nicht von Hand angelegt, sondern entsteht mit dem
+Verteiler und verschwindet mit ihm; gespeichert ist nur, welchen Kreis sie mit
+welchem Verteiler verbindet. Kind der **Ebene**, nicht der Wand oder des
+Verteilers — sie spannt zwischen beiden, und die Ebene ist der Rahmen, den die
+beiden gemeinsam haben.
+
+**`wandheizung:keepOut`** — eine Sperrzone: ein Rechteck Wand, um das das Rohr
+herumgeht. Kind einer Wand, gespeichert wie ein Fenster (`position` = Mitte,
+wandlokal, plus `width` und `height`).
+
+Dass es ein *Node* ist und kein Feld am Kreis, ist die eigentliche Entscheidung
+— alles andere folgt daraus. Eine Stelle, die das Rohr meiden muss, ist ein Ding
+*an der Wand*, genau wie ein Fenster eines ist. Also wird sie durch Zeigen auf
+die Wand gesetzt, an den Kanten auf Maß gezogen, ausgewählt, dupliziert und
+gelöscht wie alles andere. Und weil sie der **Wand** gehört und nicht einem
+Kreis, meidet sie jeder Kreis auf dieser Wand, ohne dass man es ihm sagt — und
+eine Neuaufteilung in Streifen kann sie nicht verlieren.
+
+`reason` (Möbel, Sanitär, Elektro, Konstruktion, Sonstiges) ändert nichts an der
+Planung: jeder Grund hält das Rohr gleich zuverlässig fern. Es steht da, damit
+ein Rechteck an einer Wand ein halbes Jahr später noch lesbar ist.
 
 ## Koordinaten
 
@@ -53,13 +97,14 @@ Alles wandlokal, in Metern: **`u`** entlang der Wand ab `start`, **`v`** ab
 Fußboden nach oben. Das ist dieselbe Konvention, in der Pascal Türen und Fenster
 ablegt (`position` = Mitte der Öffnung, wandlokal), und Pascal setzt die Gruppe
 einer Wand auf `start` mit Drehung in Wandrichtung. Ein Kreis ist Kind der Wand,
-erbt diesen Rahmen und wandert bei Wandbewegungen automatisch mit.
+erbt diesen Rahmen und wandert bei Wandbewegungen automatisch mit. Der Verteiler
+hängt im selben Rahmen — auch er ist Kind einer Wand.
 
 ## Belegbare Fläche
 
 Wandfläche minus Randabstand (Default 100 mm) rundum, minus Öffnungen — jeweils um
 denselben Randabstand vergrößert, damit das Rohr Abstand zur Laibung hält — minus
-manuelle Sperrzonen aus dem Panel.
+die Sperrzonen, die als eigene Nodes an der Wand hängen.
 
 Die Restfläche wird in **vertikale Scheiben** an den Öffnungskanten zerlegt, nicht
 in waagerechte Bänder. Das ist bewusst: der Mäander läuft senkrecht, also kommt die
@@ -67,6 +112,70 @@ Wand neben einem Fenster als *eine* durchgehende Fläche zurück und wird mit
 Bahnen von Boden bis Decke belegt. Die andere Schnittrichtung würde diese Fläche in
 drei gestapelte Stücke zerlegen und an jeder Naht ein Bogenpaar einfügen — rund
 20 % mehr Rohr bei gleicher Fläche, ohne Gegenwert.
+
+## Verlegeart, Laufrichtung, Anschlussecke
+
+Drei Felder am Kreis steuern das Rohrbild:
+
+| Feld | Werte | Wirkung |
+|---|---|---|
+| `pattern` | Mäander / Schnecke | wie das Rohr gefaltet wird |
+| `runDirection` | senkrecht / waagerecht | ob die Bahnen die Wand hoch oder entlang laufen |
+| `connectionCorner` | unten links / unten rechts / oben links / oben rechts | wo Vor- und Rücklauf herauskommen |
+
+**Waagerecht** lohnt sich, wo die Wandfläche lang und niedrig ist — eine Brüstung
+unter einem Fensterband. Dort ist die senkrechte Bahn kürzer als der Bogen, der sie
+wendet, und das Rohrbild wird bogenlastig. Quer gelegt kehrt sich das um.
+
+**Implementiert ist nur ein Fall.** Alles unterhalb von `calc/frame.ts` —
+`freeRects`, die Streifenaufteilung, die Bahnpositionen, der Musterleger, die
+Rückführungsspur — ist für senkrechte Bahnen mit Anschluss unten links
+geschrieben. Die anderen sieben Kombinationen entstehen dadurch, dass die Wand vor
+dem Planen transponiert und gespiegelt und das Ergebnis zurückgedreht wird. Das ist
+nicht nur weniger Code: die Begründung oben, warum in `u` geschnitten wird, bleibt
+dadurch wörtlich gültig.
+
+### Beide Enden an einer Stelle
+
+Für den Anschluss an den Heizkreisverteiler müssen Vor- und Rücklauf beieinander
+liegen. Die **Schnecke** (bifilar) tut das von selbst: der Hinweg läuft über jede
+zweite Bahn, der Rückweg über die übersprungenen, und die Enden sind die Bahnen 0
+und 1 — nebeneinander an der Anschlussecke. Nebenbei liegt so neben jedem Vorlauf
+ein Rücklauf, was die Oberflächentemperatur über die Fläche ausgleicht.
+
+Der **Mäander** endet naturgemäß am anderen Ende der Wand und wird deshalb in einer
+eigenen Spur zurückgeführt. Die Spur wird *vor* dem Verlegen reserviert und dem
+Musterleger als Hindernis übergeben, damit das Muster gar nicht erst hineinläuft.
+Sie liegt auf der Unterkante der belegbaren Fläche und hält einen Verlegeabstand
+nach oben frei — das Rücklaufrohr ist damit ein regulär beabstandetes Heizrohr,
+keine tote Leitung, und die Fläche darüber bleibt beheizt.
+
+Unterbricht eine **Tür** den Anschlussrand, steigt die Spur an der Laibung hoch,
+quert über dem Sturz und kommt auf der anderen Seite wieder herunter. Die Wand
+bleibt ein Kreis mit einem Anschluss, und die Sturzfläche bleibt belegt.
+
+```
+  ┌┬┬┬┐ ╭╌╌╌╌╌╌╌╌╌╌╮ ┌┬┬┬┐
+  ││││ ╎┌────────┐╎ ││││
+  ││││╌╯└────────┘╰╌││││
+  ││││ ┌──────────┐ ││││
+  └┴┴┘ │   TÜR    │ └┴┴┘
+  ╌╌╌╌╌┘          └╌╌╌╌╌╌
+   ▲ Anschlussecke
+```
+
+Reicht die Öffnung so hoch, dass über dem Sturz kein Verlegeabstand mehr frei ist,
+gibt es keinen Weg zurück: dann entfällt die Rückführung, es wird
+`return-leg-blocked` gewarnt, und der Mäander verhält sich wie ohne Spur.
+
+### Gerade Bahnenzahl
+
+Jede Bahn durchquert ihr Feld ganz und legt das Rohr damit auf der
+gegenüberliegenden Kante ab. Beide Enden liegen also genau dann am Anschlussrand,
+wenn die Gesamtzahl der Bahnen **gerade** ist — der Mäander muss über seiner Spur
+enden, die Schnecke braucht beide Enden an der Ecke. Ist die Zahl ungerade, bekommt
+das breiteste Feld eine Bahn mehr. Der Abstand liegt dort dann etwas unter dem
+eingestellten; das ist thermisch die sichere Richtung.
 
 ## Kreisaufteilung
 
@@ -76,11 +185,194 @@ bis jeder Kreis passt — die kleinste Anzahl, die funktioniert. Über `stripCou
 manuell überschreibbar; eine zu kleine Vorgabe wird nicht korrigiert, sondern
 gewarnt.
 
+## Montageart
+
+Der Verteiler wird als das Gerät gesetzt, das er ist. Die Montageart wird nach
+dem Setzen gewählt — beide Varianten sind dasselbe Objekt an derselben Wand,
+nur ein anderes Gerät:
+
+| `mount` | Gerät | Maße (B × H × T) | STL |
+|---|---|---|---|
+| `wall` | Verteiler in Konsolenblechen, an die Wand geschraubt | 413 × 305 × 81 mm | `Floormount.stl` |
+| `floor` | Verteilerschrank auf Stellfüßen, auf dem Boden stehend | 513 × 704 × 116 mm | `Wallmount.stl` |
+
+Das ist kein Schmuck. Ein Schrank von 0,51 × 0,70 m mit 0,12 m Tiefe passt neben
+eine Tür oder eben nicht, und das ist eine Frage, die der Plan beantworten können
+muss. Ein Rahmen mit frei eingetragenen Maßen könnte das nur behaupten.
+
+**Die Dateinamen sind vertauscht.** `Floormount.stl` enthält den Verteiler in
+Konsolenblechen — Konsolen kommen an die Wand —, `Wallmount.stl` den Schrank auf
+Stellfüßen, der auf dem Boden steht. Die Zuordnung im Bake-Skript ist deshalb
+absichtlich über Kreuz zum Dateinamen; maßgeblich ist der Inhalt.
+
+Die Netze liegen als Datenmodule in `src/plugin/models/`, gebacken aus den
+STL-Exporten in `example models/` mit `npm run bake:models`. Zur Laufzeit
+nachladen geht nicht: `def.geometry` ist synchron, und einen Pfad, unter dem eine
+STL-Datei im Host erreichbar wäre, gibt es nicht — gespiegelt wird nur `src/`.
+Gebacken wird gedreht (mm, Z oben → m, Y oben, +z nach vorn), auf die Unterkante
+gesetzt, verschweißt und auf ein uint16-Raster über der Bounding-Box quantisiert;
+das sind 0,011 mm Schrittweite und rund ein Drittel der Rohdaten. Normalen fehlen
+absichtlich und werden beim Laden aus den Flächen gerechnet — ein Gussteil will
+flach schattiert werden, und über den Index gemittelte Normalen würden jede Kante
+verschmieren.
+
+**Höhe.** Beide Modelle stehen im eigenen Rahmen auf `y = 0` — der Schrank auf
+seinen Stellfüßen, der Wandverteiler auf der Unterkante seiner Konsolen. Wie
+hoch er hängt, ist keine eigene Eigenschaft, sondern seine Position an der Wand
+(siehe unten). Gesetzt wird auf 0,80 m Unterkante, das legt die beiden Balken
+auf rund 0,85 m und 1,07 m; der Bodenschrank geht auf 0.
+
+## An der Wand
+
+Der Verteiler hängt an einer Wand — beide Montagearten. Er ist deshalb **Kind
+seiner Wand**, so wie der Host Türen, Fenster, Regale und Spiegel an Wände
+hängt, und `position` ist wandlokal: `x` längs ab `start`, `y` ab Fußboden bis
+zur Unterkante, `z` quer. Das ist derselbe Rahmen, in dem die Heizkreise schon
+liegen — Rohr und das, wohin es läuft, sind damit im selben Maß gemessen.
+
+Das bringt dreierlei, und dasselbe bringt es einem Regal:
+
+- Die Wand bewegen bewegt den Verteiler mit. Es gibt nichts nachzuziehen.
+- `side` sagt, auf welcher Wandseite er sitzt. Auf der Rückseite steht er eine
+  halbe Drehung verdreht, was seine Vorderseite (`+z`) aus der Rückwand
+  heraussehen lässt — die Konvention des Hosts für alles, was an einer Wand hängt.
+- Woanders als an einer Wand kann er gar nicht landen.
+
+Drei Deklarationen im `definition.ts` machen das aus, und sie gehören zusammen:
+`hostable.parents: ['wall']` und `surfaceRole: 'wall'` sagen es, `tool` und
+`affordanceTools.move` führen es aus — und `capabilities.movable` fehlt
+**absichtlich**. Wäre sie da, übernähme das generische Move-Tool des Hosts das
+Verschieben, und das schiebt einen Node über den Boden.
+
+**Setzen und Verschieben sind dieselbe Geste** — und es ist dieselbe Geste für
+*jedes* Objekt dieses Plugins, das an einer Wand hängt. Sie folgt `wall:move`,
+setzt den Node dorthin, wo der Zeiger auf der Wand steht, nimmt ihn bei
+`wall:click` und gibt ihn bei Esc auf. Neben der Wand passiert gar nichts —
+keine Vorschau, kein Ablegen. Genau so verhalten sich die Tür- und
+Fensterwerkzeuge des Hosts, und über dieselben zwei Events.
+
+Sie steht deshalb einmal in `wall-ride.tsx`, und jede Art liefert nur drei
+kleine Funktionen: wo ihr Sitz liegt, ob er sich bewegt hat, und wie man einen
+neuen anlegt. Historie, Rücknahme, Wandwechsel und der eine abschließende
+Schreibvorgang sind für alle gleich — darum sind sie einmal geschrieben.
+
+Was dabei aus der Wand kommt statt aus der Eingabe: beim Verteiler die Tiefe
+(halbe Wand plus halbe Gerätetiefe, damit die Rückwand auf dem Putz liegt statt
+darin), die Begrenzung längs und nach oben, und beim Bodenschrank die Höhe — der
+steht auf seinen Füßen, `y = 0`. Bei der Sperrzone die Begrenzung nach allen
+vier Seiten; sie liegt außerdem in der Wandmitte statt auf einer Seite, weil sie
+kein Gerät auf einer Fläche ist, sondern eine Region der Wand — von beiden
+Seiten dieselbe.
+
+**Historie.** Die ganze Geste läuft mit pausierter Historie, sonst wären die
+hunderte Schreibvorgänge eines Zeigerzugs hunderte Undo-Schritte. Am Ende wird
+die Szene auf den Anfangszustand zurückgedreht, die Historie wieder angeschaltet
+und das Ergebnis einmal geschrieben: Undo nimmt das Setzen oder das Verschieben
+als Ganzes zurück, eine abgebrochene Geste hinterlässt gar nichts.
+
+**Fallstrick: aus dem Aufräumen nicht zurückmelden.** Das Abmelden der Events
+dreht die Szene zurück und gibt die Historie frei — aber es ruft `onDone`
+*nicht*. Denn `onDone` schaltet das Werkzeug ab (`setTool(null)`) bzw. beendet
+das Verschieben, und React ruft einen Effekt in der Entwicklung absichtlich
+zweimal auf: mounten, aufräumen, wieder mounten. Ein `onDone` im Aufräumen
+beendete damit genau die Geste, die der zweite Mount gerade beginnt — der Knopf
+leuchtete auf und ging wieder aus, bevor der Zeiger je eine Wand erreichte. Wer
+uns abmeldet, ist ohnehin schon weitergezogen.
+
+## Sperrzonen auf Maß ziehen
+
+Gesetzt wird eine Zone mit einem Klick in Standardgröße, danach an den vier
+Kantenpfeilen gezogen — die Bedienung eines Fensters, und aus demselben Grund:
+ein Rechteck fühlt sich erst wie ein Rechteck an, wenn die gegenüberliegende
+Kante beim Ziehen liegen bleibt.
+
+Genau das beschreibt `handles` im `definition.ts`. Jeder Pfeil ist ein
+`linear-resize` mit Anker auf der Gegenkante; der generische Handle-Renderer des
+Hosts macht daraus die Geste, und übrig bleibt die Rechnung „wo liegt die
+verankerte Kante, und wohin wandert die Mitte". `max` ist der Abstand von dieser
+verankerten Kante bis zum Wandrand — eine Zone lässt sich also bis auf die volle
+Wand aufziehen, aber nie darüber hinaus. `portal: 'parent'` hängt die Pfeile in
+das Netz der Wand, damit sie bei jeder Wandrichtung rechtwinklig dazu stehen.
+
+Gezeichnet ist die Zone als durchscheinende bernsteinfarbene Fläche knapp vor
+*beiden* Wandseiten — zwei Ebenen, kein Körper. Ein Körper wäre ein Volumen, in
+dem das Rohr sichtbar verschwindet; die Heizung liegt aber *auf* den Flächen,
+und zu sehen ist der Umriss, um den herum das Rohr läuft.
+
+**Neuberechnung.** Eine Zone ist ein Geschwister der Kreise, von dem die
+Dirty-Kaskade des Hosts nichts weiß. Deshalb steht sie in `wallSignature`
+(`wall-adapter.ts`): Setzen, Ziehen oder Löschen ändert die Signatur, und
+`system.tsx` legt daraufhin die Kreise dieser Wand neu.
+
+**In der Wand gehalten.** Die Kantengriffe begrenzen schon beim Ziehen, aber
+sie sind nicht der einzige Weg: die Zahlenfelder im Inspektor wissen nicht, an
+welcher Wand die Zone hängt, und eine Wand kann unter einer passend eingebauten
+Zone gekürzt oder niedriger werden. `keepout-system.tsx` setzt eine
+herausragende Zone deshalb neu — mit derselben Rechnung wie die Setzgeste, also
+bündig an das Wandende statt in die Luft.
+
+**Altbestand.** Sperrzonen waren früher ein Array-Feld an *jedem* Kreis einer
+Wand (sie gehörten immer schon der Wand, und das Panel schrieb dieselbe Liste in
+jeden Kreis). Der Host lädt eine Szene ohne erneutes Parsen durch die
+Node-Schemata, das alte Feld ist also noch da, auch wenn `schema.ts` es nicht
+mehr kennt — und genau das macht die Überführung möglich. `keepout-system.tsx`
+wandelt es in Nodes um, dedupliziert dabei je Wand über das Rechteck (auch gegen
+bereits vorhandene Zonen) und räumt das Altfeld im selben Schreibvorgang weg.
+Ohne das würde ein alter Plan beim Öffnen stillschweigend Rohr durch die Fläche
+hinter den Küchenschränken legen.
+
+## Bedienung im Panel
+
+Das Plugin-Panel legt Kreise an, zeigt die Tabelle und die Projektsumme — und
+hat ganz oben eine **Bibliothek** mit den Objekten, die es in eine Szene setzen
+kann: Verteiler und Sperrzone. Ein Kachelraster, weil Objekte im Editor überall
+so gesetzt werden — Bild, Name, Ring um das armierte. Sie steht oben, weil das
+Setzen der erste Schritt ist und die Planung darunter folgt.
+
+Bearbeitet wird im Panel nichts davon. Montageart, Wandseite, Verschnitt, Maße
+und Grund einer Sperrzone sind Felder am Node — Inspektor und Floating-Menü
+zeigen sie ohnehin. Zweimal wären sie zwei Orte, an denen derselbe Wert
+auseinanderlaufen kann. Die Sperrzonen standen früher als Zahlenfelder im Panel;
+seit sie eigene Nodes sind, gehören sie dorthin, wo die Einstellungen jedes
+anderen Objekts auch stehen.
+
+Der Bibliothekseintrag schaltet das Build-Tool des Kinds ein; die Tool-Id *ist*
+der Node-Typ, so findet der Host `def.tool`. Die Reihenfolge ist dabei das
+Ganze: `setPhase` und `setMode` greifen beide selbst nach dem Standardwerkzeug
+der Phase, also wird das Kind **zuletzt** gesetzt — sonst überschreibt das
+Wandwerkzeug die Wahl einen Lidschlag später. Die Montageart wird nach dem
+Setzen eingestellt, nicht davor: beide Varianten sind dasselbe Objekt an
+derselben Wand.
+
+## Anbindung an den Verteiler
+
+Sobald der Verteiler gesetzt ist, bekommt jeder Kreis automatisch zwei Leitungen
+zum Verteiler, und ein später angelegter Kreis bekommt seine, sobald es ihn gibt.
+
+**Kürzester Weg** heißt hier zweierlei. Jede Leitung ist eine Gerade — kürzer geht
+nicht. Und die Zuordnung ist frei: ein Mäander lässt sich in beide Richtungen
+durchströmen, also wird das Ende zum Vorlauf, das dem Vorlaufbalken näher liegt.
+Die beiden Balken sitzen auf verschiedenen Höhen (Vorlauf oben, Rücklauf unten),
+die Wahl ist also nicht immer die offensichtliche.
+
+Wo die Balken sitzen, ist am Modell gemessen und mitgebacken — Achse des
+Balkens, um den Radius nach vorn auf die Mantelfläche. Das Rohr endet also da,
+wo es am echten Gerät ankommt, und nicht an einem Punkt, der gut aussieht. Beim
+Schrank liegt das folgerichtig hinter der Tür.
+
+Gezeichnet wird Vorlauf rot, Rücklauf blau — die Kreisfarbe bleibt am Mäander,
+wo sie Kreise unterscheidet. Am Schrank markieren zwei Punkte die Balken.
+
+Die gemessenen Anbindelängen gehen als eigener Posten in die Projektsumme, vor dem
+Verschnittzuschlag. Das Feld `connectionLength` am Kreis bleibt, was es war: ein
+manueller Zuschlag obendrauf, per Default 0.
+
 ## Berechnung
 
 **Rohrlänge je Kreis** = Verlegelänge (inkl. der Bögen und der Verbindungen
-zwischen Teilflächen) + 2 × Anbindelänge. Projektsumme plus Verschnittzuschlag
-(Default 7 %).
+zwischen Teilflächen) + 2 × manueller Anbindelänge. Die Projektsumme addiert dazu
+die tatsächlich gemessenen Anbindeleitungen und legt den Verschnittzuschlag
+(Default 7 %) auf die Summe.
 
 **Heizleistung** nach EN 1264-2: treibendes Gefälle ist die logarithmische mittlere
 Übertemperatur zwischen Wasser und Raum. Die Leistung ergibt sich aus der
@@ -135,6 +427,16 @@ Dicke, Seiten, Öffnungen) und markiert bei Änderung die betroffenen Kreise dir
 Reine *Bewegungen* der Wand brauchen das nicht — die Kreise hängen als Kinder im
 Wandrahmen und fahren mit.
 
+Für die Anbindeleitungen gilt das nicht: sie werden in Ebenenkoordinaten
+gezeichnet und fahren mit keinem der beiden Enden mit. `plugin/connection-system.tsx`
+beobachtet daher zusätzlich die Lage der Wand und die des Verteilers und legt die
+betroffene Leitung neu. Dasselbe System hält auch den Bestand: eine Leitung je
+Kreis, solange es einen Verteiler gibt.
+
+Ein Kind bekommt ein System, der Verteiler hat aber zwei Aufgaben an derselben
+Szenen-Subscription — den Wandsitz und die Anbindungen. `plugin/manifold-system.tsx`
+hängt beide zusammen ein.
+
 ## Bauen und testen
 
 **Es gibt keinen Build-Schritt.** Das Paket zeigt mit `main`/`exports` auf rohes
@@ -145,12 +447,19 @@ erzeugen müsste; „bauen" heißt hier: Typen prüfen und Tests laufen lassen.
 ```bash
 npm install --legacy-peer-deps   # siehe Hinweis unten
 npm run check-types              # tsc --noEmit
-npm test                         # 94 Tests
+npm test                         # 174 Tests
 npm run test:watch               # Watch-Modus beim Entwickeln
 ```
 
 `--legacy-peer-deps` ist nötig, weil sich die Peer-Bereiche der `@pascal-app/*`
 Pakete untereinander nicht sauber überlappen. Der Host baut denselben Baum.
+
+Ein Schritt läuft nicht bei jedem Build, sondern nur, wenn sich die Modelle des
+Verteilers ändern:
+
+```bash
+npm run bake:models              # example models/*.stl → src/plugin/models/
+```
 
 ### Ohne Editor rechnen
 
@@ -334,14 +643,52 @@ bleibt daher:
 - ob der Rohrverlauf lagerichtig auf der Wandfläche liegt (Annahme: Kinder einer
   Wand erben deren lokalen Rahmen, siehe *Koordinaten*),
 - ob `side: 'front'` die gewünschte Wandseite trifft, sonst auf `'back'` stellen,
-- ob beim Ziehen einer Wand die Kreise neu gerechnet werden.
+- ob beim Ziehen einer Wand die Kreise neu gerechnet werden,
+- ob die Anbindeleitungen die Wandflächen und den Verteilerschrank treffen — die
+  Umrechnung Wandrahmen → Ebene ist aus dem Host nachgebaut (`connection.ts`,
+  `wallFrame`) und in `connection.test.ts` gegen die Formel geprüft, nicht gegen
+  das laufende Bild,
+- ob Setzen und Verschieben an der Wand sich im laufenden Editor so anfühlen wie
+  bei Tür und Regal. Die Wandereignisse und die Platzierungs-Helfer sind die des
+  Hosts (`wall:move` / `wall:click`, `getSideFromNormal`, `snapToHalf`), die
+  Sitzrechnung ist in `mounting.test.ts` gegen die Formel geprüft — nicht gegen
+  das laufende Bild,
+- ob die Verteilermodelle im Editor richtig herum stehen. Welche Seite vorn ist,
+  steht in keiner STL-Datei und ist an der Geometrie abgelesen: beim Schrank die
+  eingesetzte Tür, beim Konsolenverteiler die den Blechen abgewandte Seite.
+  Steht eines der beiden verkehrt, kehrt `front` in
+  `scripts/bake-manifold-models.mjs` es um.
 
 ## Grenzen
 
-- Nur Mäander mit senkrechten Bahnen. Kein Schneckenmuster (Tichelmann/Spirale).
-- Die Anbindelänge zum Verteiler wird von Hand eingetragen, nicht aus der
-  Verteilerposition gerechnet — die tatsächliche Rohrführung folgt ohnehin nicht
-  der Luftlinie.
+- Die Rückführung des Mäanders umfährt eine Öffnung pro Stelle nach oben. Eine
+  Öffnung, die bis unter die Decke reicht, oder eine Fläche, die den Anschlussrand
+  gar nicht erreicht (etwa nur oberhalb eines Fensters), lässt sich damit nicht
+  anbinden — dann warnt der Planer, statt das Rohr quer durch das Muster zu legen.
+- Die Heizleistung rechnet mit dem eingestellten Verlegeabstand. Die Bahnenzahl auf
+  gerade aufzurunden macht den tatsächlichen Abstand etwas enger, was in der
+  Leistung nicht auftaucht — die Rechnung ist damit konservativ.
+- Die Anbindeleitungen laufen auf Luftlinie zum Verteiler, quer durch Wände und
+  Decken. Das ist der kürzeste Weg, aber nicht die Rohrführung auf der Baustelle:
+  die gemessene Länge ist damit eine Untergrenze. Wer die reale Führung abbilden
+  will, trägt die Differenz je Kreis als `connectionLength` nach.
+- Die beiden Verteilermodelle sind je ein konkretes Gerät — sechs Heizkreise in
+  den Wandkonsolen, zwei im Bodenschrank. Die Zahl der Abgänge wächst nicht mit
+  der Zahl der geplanten Kreise mit; als Platzbedarf und Anschlusspunkt stimmt das
+  Modell, als Stückliste nicht.
+- Der Schrank wird geschlossen gezeichnet. Die Anbindeleitungen enden an den
+  Balken darin, laufen also durch die Tür — dieselbe Luftlinie wie überall sonst.
+- Ohne Wand kein Verteiler. Solange die Szene keine Wand hat, lässt er sich
+  nicht setzen — es passiert dann schlicht nichts, wie beim Tür-Werkzeug ohne
+  Wand.
+- Die Ausrichtung kommt aus der Wand und der Wandseite. Freies Drehen gibt es
+  nicht; ein schräg an der Wand stehender Verteiler wäre auch kein Einbau.
+- Setzen und Verschieben laufen über die 3D-Wandereignisse. Im 2D-Grundriss
+  liefert der Host dieselben Ereignisse nur für Öffnungen (Tür, Fenster), also
+  wird der Verteiler im Grundriss nicht gesetzt.
+- Verteiler und Wände werden im selben Ebenenrahmen angenommen. Für Kreise auf
+  einer anderen Ebene als der Verteiler stimmt die Höhe der Leitung nicht, und in
+  der Explosionsansicht hängt das Verteilerende in der Luft.
 - Kein hydraulischer Abgleich, kein Druckverlust, keine Massenstromberechnung.
   Die Kreislängenbegrenzung ist der Ersatz dafür.
 - Die EN-1264-Rechnung ist eine Auslegungsrechnung, kein Norm-Nachweis.

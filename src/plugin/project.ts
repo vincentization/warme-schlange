@@ -1,8 +1,16 @@
 import type { AnyNode, AnyNodeId, WallNode } from '@pascal-app/core'
 import { DEFAULT_PROJECT, planProject, planWall } from '../calc'
 import type { Circuit, ProjectPlan, Warning } from '../calc'
+import { resolveConnection } from './connection'
 import { resolveCircuit } from './resolve'
-import { CIRCUIT_KIND, type HeatingCircuitNode, MANIFOLD_KIND, type ManifoldNode } from './schema'
+import {
+  CIRCUIT_KIND,
+  CONNECTION_KIND,
+  type ConnectionNode,
+  type HeatingCircuitNode,
+  MANIFOLD_KIND,
+  type ManifoldNode,
+} from './schema'
 import { toLayoutParams, toThermalParams, toWallInput } from './wall-adapter'
 
 /** One row of the panel's table. */
@@ -17,6 +25,8 @@ export type CircuitRow = {
   power: number
   specificOutput: number
   surfaceTemp: number
+  /** Vorlauf plus Rücklauf to the manifold, m. Zero without a manifold. */
+  connectionLength: number
   warnings: Warning[]
 }
 
@@ -25,6 +35,10 @@ export type ProjectSummary = {
   plan: ProjectPlan
   wasteFactor: number
   manifold: ManifoldNode | null
+  /** Every connection run in the project, m. */
+  connectionLength: number
+  /** Laid pipe plus connections plus the waste allowance, m — what to order. */
+  totalPipeLength: number
 }
 
 const childrenOf = (nodes: Record<AnyNodeId, AnyNode>) => (wall: WallNode) =>
@@ -38,6 +52,13 @@ export function findManifold(nodes: Record<AnyNodeId, AnyNode>): ManifoldNode | 
     if ((node.type as string) === MANIFOLD_KIND) return node as unknown as ManifoldNode
   }
   return null
+}
+
+/** Every connection pipe in the scene. */
+export function findConnections(nodes: Record<AnyNodeId, AnyNode>): ConnectionNode[] {
+  return Object.values(nodes).filter(
+    (node) => (node.type as string) === CONNECTION_KIND,
+  ) as unknown as ConnectionNode[]
 }
 
 /** Every circuit node in the scene. */
@@ -58,6 +79,14 @@ export function summarizeProject(nodes: Record<AnyNodeId, AnyNode>): ProjectSumm
   const resolve = (id: AnyNodeId) => nodes[id]
   const children = childrenOf(nodes)
   const circuitNodes = findCircuits(nodes)
+
+  // Routed length per circuit, taken from the connection pipes themselves so
+  // the table and the drawing can never disagree.
+  const connectionByCircuit = new Map<string, number>()
+  for (const connection of findConnections(nodes)) {
+    const routed = resolveConnection(connection, resolve, children)
+    if (routed) connectionByCircuit.set(connection.circuitId, routed.length)
+  }
 
   const rows: CircuitRow[] = []
   const byWall = new Map<string, { wall: WallNode; circuits: Circuit[]; warnings: Warning[] }>()
@@ -80,6 +109,7 @@ export function summarizeProject(nodes: Record<AnyNodeId, AnyNode>): ProjectSumm
       power: circuit.power,
       specificOutput: circuit.heat.specificOutput,
       surfaceTemp: circuit.heat.surfaceTemp,
+      connectionLength: connectionByCircuit.get(node.id) ?? 0,
       warnings: circuit.warnings,
     })
 
@@ -116,11 +146,20 @@ export function summarizeProject(nodes: Record<AnyNodeId, AnyNode>): ProjectSumm
 
   rows.sort((a, b) => a.wallName.localeCompare(b.wallName) || a.index - b.index)
 
+  const plan = planProject(wallPlans, { wasteFactor })
+  // Connection runs are measured, not estimated, so they are added to the net
+  // length before the waste allowance rather than folded into a circuit. The
+  // per-circuit `connectionLength` field stays what it was: a manual extra on
+  // top, zero unless the user typed one in.
+  const connectionLength = rows.reduce((sum, row) => sum + row.connectionLength, 0)
+
   return {
     rows,
-    plan: planProject(wallPlans, { wasteFactor }),
+    plan,
     wasteFactor,
     manifold,
+    connectionLength,
+    totalPipeLength: (plan.pipeLength + connectionLength) * (1 + wasteFactor),
   }
 }
 
