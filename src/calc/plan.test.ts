@@ -46,15 +46,21 @@ describe('usableFields', () => {
 })
 
 describe('planWall', () => {
-  test('a plain wall becomes one circuit whose length matches the meander', () => {
+  test('a plain wall becomes one circuit whose length matches the pattern', () => {
     const plan = planWall(wall(), layout(), DEFAULT_THERMAL)
     expect(plan.circuits).toHaveLength(1)
 
     const circuit = plan.circuits[0]!
     expect(circuit.layingLength).toBeCloseTo(polylineLength(circuit.polyline), 9)
     expect(circuit.area).toBeCloseTo(4.8 * 2.3, 9)
-    // 4.8 m of wall at 0.15 m spacing → 33 runs of 2.3 m plus the bends.
-    expect(circuit.layingLength).toBeCloseTo(33 * 2.3 + 32 * 0.15, 6)
+
+    // 4.8 × 2.3 m of usable face. The return lane takes the bottom 0.15 m of
+    // it, so the meander itself is 2.15 m tall. 4.8 m at 0.15 m spacing is 33
+    // runs — odd, so it is bumped to 34 at a pitch of 4.8/33 m, which lands the
+    // last run on the far edge. Then home: 0.15 m down into the lane, 4.8 m
+    // back along it.
+    const pitch = 4.8 / 33
+    expect(circuit.layingLength).toBeCloseTo(34 * 2.15 + 33 * pitch + 0.15 + 4.8, 6)
   })
 
   test('the connection to the manifold counts twice', () => {
@@ -160,6 +166,83 @@ describe('planWall', () => {
       expect(inside).toBe(false)
     }
     expect(c.area).toBeCloseTo(4.8 * 2.3 - 1.2 * 1.2, 9)
+  })
+
+  test('horizontal runs beat vertical ones on a wall that is long and low', () => {
+    // 4 × 1 m: laid vertically the 0.8 m runs barely outnumber the bends that
+    // turn them. Turning the pattern on its side is exactly what the option is
+    // for, and it has to show up as less pipe for the same face.
+    const low = wall({ length: 4, height: 1 })
+    const upright = planWall(low, layout({ runDirection: 'vertical' }), DEFAULT_THERMAL)
+    const across = planWall(low, layout({ runDirection: 'horizontal' }), DEFAULT_THERMAL)
+
+    expect(across.circuits[0]!.area).toBeCloseTo(upright.circuits[0]!.area, 9)
+    expect(across.pipeLength).toBeLessThan(upright.pipeLength)
+  })
+
+  test('a horizontal layout stays inside the wall', () => {
+    const plan = planWall(wall(), layout({ runDirection: 'horizontal' }), DEFAULT_THERMAL)
+    for (const p of plan.circuits[0]!.polyline) {
+      expect(p.u).toBeGreaterThanOrEqual(0.1 - 1e-9)
+      expect(p.u).toBeLessThanOrEqual(4.9 + 1e-9)
+      expect(p.v).toBeGreaterThanOrEqual(0.1 - 1e-9)
+      expect(p.v).toBeLessThanOrEqual(2.4 + 1e-9)
+    }
+  })
+
+  test('both pipe ends come out at whichever corner was chosen', () => {
+    const corners = {
+      'bottom-left': { u: 0.1, v: 0.1 },
+      'bottom-right': { u: 4.9, v: 0.1 },
+      'top-left': { u: 0.1, v: 2.4 },
+      'top-right': { u: 4.9, v: 2.4 },
+    } as const
+
+    for (const [connectionCorner, corner] of Object.entries(corners)) {
+      const plan = planWall(
+        wall(),
+        layout({ connectionCorner: connectionCorner as keyof typeof corners }),
+        DEFAULT_THERMAL,
+      )
+      const line = plan.circuits[0]!.polyline
+      for (const end of [line[0]!, line[line.length - 1]!]) {
+        expect(Math.hypot(end.u - corner.u, end.v - corner.v)).toBeLessThan(0.2)
+      }
+      // Same wall, same face, whichever way round it is laid.
+      expect(plan.circuits[0]!.area).toBeCloseTo(4.8 * 2.3, 9)
+    }
+  })
+
+  test('the spiral brings both ends out together without a return lane', () => {
+    const plan = planWall(wall(), layout({ pattern: 'spiral' }), DEFAULT_THERMAL)
+    const line = plan.circuits[0]!.polyline
+    const first = line[0]!
+    const last = line[line.length - 1]!
+
+    expect(first.v).toBeCloseTo(0.1, 9)
+    expect(last.v).toBeCloseTo(0.1, 9)
+    expect(Math.abs(first.u - last.u)).toBeLessThan(2 * 0.15)
+    // No lane means the pattern reaches all the way down to the usable edge.
+    expect(Math.min(...line.map((p) => p.v))).toBeCloseTo(0.1, 9)
+  })
+
+  test('a door costs pipe for the way home but no heated face', () => {
+    // A 1 × 2 m door at u 2…3, reaching the floor and so cutting the lane.
+    const doored = wall({ openings: [R(2, 0, 3, 2)] })
+    const plan = planWall(doored, layout({ stripCount: 1 }), DEFAULT_THERMAL)
+    const circuit = plan.circuits[0]!
+
+    expect(circuit.warnings.map((w) => w.code)).not.toContain('return-leg-blocked')
+    // The lane climbs the reveal at u 1.9 and crosses over the lintel at 2.1.
+    expect(circuit.polyline).toContainEqual({ u: 1.9, v: 2.1 })
+    // The face over the lane is heated by the return pipe, so it still counts.
+    expect(circuit.area).toBeCloseTo(plan.usableArea, 9)
+  })
+
+  test('a door that reaches the ceiling leaves no way home, and says so', () => {
+    const blocking = wall({ openings: [R(2, 0, 3, 2.4)] })
+    const plan = planWall(blocking, layout({ stripCount: 1 }), DEFAULT_THERMAL)
+    expect(plan.circuits[0]!.warnings.map((w) => w.code)).toContain('return-leg-blocked')
   })
 })
 

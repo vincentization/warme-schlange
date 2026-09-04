@@ -1,5 +1,6 @@
 import type { ParametricDescriptor } from '@pascal-app/core'
 import { LIMITS } from '../calc'
+import { CONNECTION_CORNERS, PIPE_PATTERNS, RUN_DIRECTIONS } from './schema'
 import type { HeatingCircuitNode } from './schema'
 
 /**
@@ -18,6 +19,11 @@ export const circuitParametrics: ParametricDescriptor<HeatingCircuitNode> = {
       label: 'Verlegung',
       fields: [
         { key: 'side', kind: 'enum', options: ['front', 'back'], display: 'segmented' },
+        { key: 'wallOffset', kind: 'number', unit: 'm', min: 0, max: 0.1, step: 0.005 },
+        { key: 'pattern', kind: 'enum', options: [...PIPE_PATTERNS], display: 'segmented' },
+        { key: 'runDirection', kind: 'enum', options: [...RUN_DIRECTIONS], display: 'segmented' },
+        // Four corners are too wide for a segmented control — a plain list.
+        { key: 'connectionCorner', kind: 'enum', options: [...CONNECTION_CORNERS] },
         { key: 'spacing', kind: 'number', unit: 'm', min: 0.05, max: 0.4, step: 0.01 },
         { key: 'edgeMargin', kind: 'number', unit: 'm', min: 0, max: 0.5, step: 0.01 },
         { key: 'maxCircuitLength', kind: 'number', unit: 'm', min: 10, max: 200, step: 5 },

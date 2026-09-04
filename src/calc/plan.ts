@@ -1,7 +1,9 @@
 import { clipToStrip, EPS, freeRects, inflate, totalArea } from './area'
 import { LIMITS, MAX_STRIPS } from './defaults'
+import { layoutFrame } from './frame'
 import { heatOutput } from './heat'
-import { meanderFields, polylineLength } from './meander'
+import { polylineLength } from './meander'
+import { layPattern } from './pattern'
 import type {
   Circuit,
   LayoutParams,
@@ -27,7 +29,7 @@ export function usableFields(wall: WallInput, layout: LayoutParams): Rect[] {
   return freeRects(region, obstacles)
 }
 
-/** Build one circuit from the fields falling inside a single vertical strip. */
+/** Build one circuit from the fields falling inside a single strip. */
 function buildCircuit(
   wall: WallInput,
   fields: Rect[],
@@ -35,15 +37,20 @@ function buildCircuit(
   layout: LayoutParams,
   thermal: ThermalParams,
 ): Circuit {
-  const polyline = meanderFields(fields, layout.spacing)
+  const laid = layPattern(fields, layout.spacing, layout.pattern)
+  const polyline = laid.polyline
   const layingLength = polylineLength(polyline)
   const pipeLength = layingLength + 2 * layout.connectionLength
+
+  // The fields before the return lane was taken out of them: the lane is pipe
+  // like any other, laid at the same spacing, so the face over it is heated and
+  // must not fall out of the circuit's area.
   const area = totalArea(fields)
 
   const heat = heatOutput(thermal, layout.spacing, wall.external)
   const power = heat.specificOutput * area
 
-  const warnings: Warning[] = []
+  const warnings: Warning[] = [...laid.warnings]
   if (pipeLength > layout.maxCircuitLength + EPS) {
     warnings.push({
       code: 'circuit-too-long',
@@ -71,7 +78,7 @@ function buildCircuit(
   }
 }
 
-/** Split the usable fields into `count` equal-width vertical strips. */
+/** Split the usable fields into `count` equal-width strips across the runs. */
 function splitIntoStrips(fields: Rect[], count: number): Rect[][] {
   if (count <= 1) return [fields]
 
@@ -97,7 +104,19 @@ export function planWall(
   layout: LayoutParams,
   thermal: ThermalParams,
 ): WallPlan {
-  const fields = usableFields(wall, layout)
+  // Everything below is written for one case — runs going up, connected at the
+  // bottom-left — so the wall is turned into that frame first and the finished
+  // circuits are turned back at the end. See `frame.ts`.
+  const frame = layoutFrame(wall.length, wall.height, layout.runDirection, layout.connectionCorner)
+  const framed: WallInput = {
+    ...wall,
+    length: frame.length,
+    height: frame.height,
+    openings: wall.openings.map(frame.rect),
+    blocked: wall.blocked.map(frame.rect),
+  }
+
+  const fields = usableFields(framed, layout)
   const usableArea = totalArea(fields)
   const wallWarnings: Warning[] = []
 
@@ -121,7 +140,7 @@ export function planWall(
       .map((stripFields, i) => ({ stripFields, i }))
       .filter(({ stripFields }) => totalArea(stripFields) > EPS)
       .map(({ stripFields }, index) =>
-        buildCircuit(wall, stripFields, index + 1, layout, thermal),
+        buildCircuit(framed, stripFields, index + 1, layout, thermal),
       )
 
   let circuits: Circuit[]
@@ -139,12 +158,18 @@ export function planWall(
     }
   }
 
+  const restored = circuits.map((circuit) => ({
+    ...circuit,
+    fields: circuit.fields.map(frame.inverseRect),
+    polyline: circuit.polyline.map(frame.inversePoint),
+  }))
+
   return {
     wall,
     usableArea,
-    circuits,
-    pipeLength: circuits.reduce((sum, c) => sum + c.pipeLength, 0),
-    power: circuits.reduce((sum, c) => sum + c.power, 0),
+    circuits: restored,
+    pipeLength: restored.reduce((sum, c) => sum + c.pipeLength, 0),
+    power: restored.reduce((sum, c) => sum + c.power, 0),
     warnings: wallWarnings,
   }
 }

@@ -21,6 +21,9 @@ export const LIMITS = {
 export const DEFAULT_LAYOUT: LayoutParams = {
   edgeMargin: 0.1,
   spacing: 0.15,
+  pattern: 'meander',
+  runDirection: 'vertical',
+  connectionCorner: 'bottom-left',
   maxCircuitLength: 100,
   connectionLength: 0,
   stripCount: null,

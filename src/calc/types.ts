@@ -25,6 +25,30 @@ export type Rect = { u0: number; v0: number; u1: number; v1: number }
 /** A pipe run: an open polyline in wall-local coordinates. */
 export type Polyline = Vec2[]
 
+/**
+ * How the pipe is folded onto the wall.
+ *
+ * `meander` is the plain serpentine — out on one run, back on the next. Its two
+ * ends fall at opposite ends of the field, so it is laid with a return leg that
+ * brings the far end back to the connection corner.
+ *
+ * `spiral` is the bifilar (counterflow) layout: the pipe goes out over every
+ * other run and comes back over the ones it skipped, so flow and return lie side
+ * by side across the whole field and both ends start out at the same corner
+ * without a return leg.
+ */
+export type PipePattern = 'meander' | 'spiral'
+
+/** Whether the pipe runs up the wall or along it. */
+export type RunDirection = 'vertical' | 'horizontal'
+
+/**
+ * The corner of the wall both pipe ends come out at — where the circuit meets
+ * its connection to the manifold. `bottom-left` is the usual one: the pipe is
+ * taken off at the skirting, at the end of the wall the manifold is on.
+ */
+export type ConnectionCorner = 'bottom-left' | 'bottom-right' | 'top-left' | 'top-right'
+
 /** The wall being planned, already reduced to what the calculation needs. */
 export type WallInput = {
   id: string
@@ -54,8 +78,14 @@ export type WallInput = {
 export type LayoutParams = {
   /** Clear distance kept from wall edges and from openings, in m. */
   edgeMargin: number
-  /** Centre-to-centre distance between vertical pipe runs, in m. */
+  /** Centre-to-centre distance between neighbouring pipe runs, in m. */
   spacing: number
+  /** Meander (with a return leg) or bifilar spiral. */
+  pattern: PipePattern
+  /** Whether the runs go up the wall or along it. */
+  runDirection: RunDirection
+  /** The corner both pipe ends are brought out at. */
+  connectionCorner: ConnectionCorner
   /** Maximum pipe length for a single circuit, in m. */
   maxCircuitLength: number
   /**
@@ -64,9 +94,11 @@ export type LayoutParams = {
    */
   connectionLength: number
   /**
-   * Number of vertical strips to split the wall into — one circuit each.
-   * `null` lets the planner choose the smallest count that keeps every
-   * circuit under `maxCircuitLength`.
+   * Number of strips to split the wall into — one circuit each. Strips run
+   * across the pipe runs, so they are columns for a vertical layout and bands
+   * for a horizontal one, and they are counted from the connection corner.
+   * `null` lets the planner choose the smallest count that keeps every circuit
+   * under `maxCircuitLength`.
    */
   stripCount: number | null
 }
@@ -138,6 +170,7 @@ export type WarningCode =
   | 'circuit-too-long'
   | 'surface-too-warm'
   | 'no-usable-area'
+  | 'return-leg-blocked'
 
 export type Warning = {
   code: WarningCode

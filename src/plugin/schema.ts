@@ -24,13 +24,51 @@ export const Exposure = z.enum(['auto', 'internal', 'external'])
 export type Exposure = z.infer<typeof Exposure>
 
 /**
+ * How the pipe is folded onto the wall face. The Mäander is the plain
+ * serpentine, brought back to its starting corner along a return lane at the
+ * connection edge; the Schnecke is the bifilar layout, which comes back through
+ * its own runs and needs no lane.
+ */
+export const PipePattern = z.enum(['meander', 'spiral'])
+export type PipePattern = z.infer<typeof PipePattern>
+export const PIPE_PATTERNS = PipePattern.options
+export const PIPE_PATTERN_LABELS: Record<PipePattern, string> = {
+  meander: 'Mäander',
+  spiral: 'Schnecke',
+}
+
+/** Whether the runs go up the wall or along it. */
+export const RunDirection = z.enum(['vertical', 'horizontal'])
+export type RunDirection = z.infer<typeof RunDirection>
+export const RUN_DIRECTIONS = RunDirection.options
+export const RUN_DIRECTION_LABELS: Record<RunDirection, string> = {
+  vertical: 'Senkrecht',
+  horizontal: 'Waagerecht',
+}
+
+/**
+ * The corner both pipe ends are brought out at, and with them the connection to
+ * the manifold. Unten links is the usual one — taken off at the skirting, at the
+ * end of the wall the manifold stands on.
+ */
+export const ConnectionCorner = z.enum(['bottom-left', 'bottom-right', 'top-left', 'top-right'])
+export type ConnectionCorner = z.infer<typeof ConnectionCorner>
+export const CONNECTION_CORNERS = ConnectionCorner.options
+export const CONNECTION_CORNER_LABELS: Record<ConnectionCorner, string> = {
+  'bottom-left': 'Unten links',
+  'bottom-right': 'Unten rechts',
+  'top-left': 'Oben links',
+  'top-right': 'Oben rechts',
+}
+
+/**
  * One heating circuit on one wall.
  *
  * The node is a child of the wall it heats, so it inherits the wall's local
  * frame for free — the same frame doors and windows are positioned in. A wall
- * carrying more than one circuit has one of these per vertical strip, each
- * knowing its own `stripIndex` out of `stripCount`, which is what keeps every
- * circuit able to re-lay itself from the wall alone.
+ * carrying more than one circuit has one of these per strip, each knowing its
+ * own `stripIndex` out of `stripCount`, which is what keeps every circuit able
+ * to re-lay itself from the wall alone.
  */
 export const HeatingCircuitNode = BaseNode.extend({
   id: objectId('heatingcircuit'),
@@ -39,7 +77,11 @@ export const HeatingCircuitNode = BaseNode.extend({
   position: z.tuple([z.number(), z.number(), z.number()]).default([0, 0, 0]),
 
   // --- Which slice of the wall this circuit covers -------------------------
-  /** 0-based index of this circuit's vertical strip. */
+  /**
+   * 0-based index of this circuit's strip. Strips run across the pipe runs —
+   * columns for a vertical layout, bands for a horizontal one — and are counted
+   * from the connection corner, so circuit 0 is the one nearest the manifold.
+   */
   stripIndex: z.number().int().min(0).default(0),
   /** How many strips the wall is divided into. */
   stripCount: z.number().int().min(1).default(1),
@@ -49,6 +91,12 @@ export const HeatingCircuitNode = BaseNode.extend({
   edgeMargin: z.number().min(0).default(DEFAULT_LAYOUT.edgeMargin),
   /** Centre-to-centre spacing of the vertical runs, m. */
   spacing: z.number().positive().default(DEFAULT_LAYOUT.spacing),
+  /** Mäander (with a return lane) or Schnecke (bifilar). */
+  pattern: PipePattern.default(DEFAULT_LAYOUT.pattern),
+  /** Whether the runs go up the wall or along it. */
+  runDirection: RunDirection.default(DEFAULT_LAYOUT.runDirection),
+  /** The corner Vorlauf and Rücklauf both come out at. */
+  connectionCorner: ConnectionCorner.default(DEFAULT_LAYOUT.connectionCorner),
   /** Maximum pipe length per circuit, m. */
   maxCircuitLength: z.number().positive().default(DEFAULT_LAYOUT.maxCircuitLength),
   /** One-way run to the manifold, m. Counts twice (flow + return). */

@@ -88,6 +88,9 @@ export function toWallInput(
 export const toLayoutParams = (circuit: HeatingCircuitNode): LayoutParams => ({
   edgeMargin: circuit.edgeMargin,
   spacing: circuit.spacing,
+  pattern: circuit.pattern,
+  runDirection: circuit.runDirection,
+  connectionCorner: circuit.connectionCorner,
   maxCircuitLength: circuit.maxCircuitLength,
   connectionLength: circuit.connectionLength,
   stripCount: circuit.stripCount,

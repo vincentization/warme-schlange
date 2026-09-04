@@ -21,6 +21,24 @@ export function passPositions(rect: Rect, spacing: number): number[] {
 }
 
 /**
+ * An exact number of runs across a rectangle, spread from edge to edge.
+ *
+ * Used when the run count is not free: both patterns need an even total so the
+ * pipe finishes at the edge it started from, and the odd field out gets one run
+ * more. Filling the width rather than centring a fixed span is what keeps that
+ * extra run from crowding the others — the resulting pitch is below the asked
+ * spacing, which is the safe direction, but evenly so.
+ */
+export function positionsForCount(rect: Rect, count: number): number[] {
+  const width = rectWidth(rect)
+  if (count <= 0 || width <= EPS) return []
+  if (count === 1) return [rect.u0 + width / 2]
+
+  const step = width / (count - 1)
+  return Array.from({ length: count }, (_, k) => rect.u0 + k * step)
+}
+
+/**
  * Meander one rectangle with vertical runs: up the first, across the top, down
  * the next, and so on. `startAtBottom` picks which end the first run begins at,
  * which lets the caller enter a field from whichever side the previous one left
