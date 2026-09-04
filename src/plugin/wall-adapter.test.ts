@@ -1,10 +1,12 @@
 import type { AnyNode, WallNode } from '@pascal-app/core'
 import { describe, expect, test } from 'vitest'
-import { HeatingCircuitNode } from './schema'
+import { HeatingCircuitNode, KeepOutNode } from './schema'
 import {
   isExternalWall,
+  keepOutRects,
   openingRects,
   resolveWallHeight,
+  toWallInput,
   wallLength,
   wallSignature,
 } from './wall-adapter'
@@ -36,6 +38,10 @@ const opening = (
 
 const circuit = (over: Record<string, unknown> = {}) =>
   HeatingCircuitNode.parse({ ...over }) as HeatingCircuitNode
+
+/** A keep-out zone as it sits on the wall: centre + size, like a window. */
+const zone = (position: [number, number, number], width: number, height: number): AnyNode =>
+  KeepOutNode.parse({ position, width, height }) as unknown as AnyNode
 
 describe('wallLength', () => {
   test('measures the wall from start to end, including diagonals', () => {
@@ -70,6 +76,40 @@ describe('openingRects', () => {
   test('skips openings missing a size rather than emitting a degenerate rect', () => {
     const broken = { id: 'window_2', type: 'window', position: [1, 1, 0] }
     expect(openingRects([broken as unknown as AnyNode])).toEqual([])
+  })
+})
+
+describe('keepOutRects', () => {
+  test('converts a zone from its wall-local centre to corners', () => {
+    const rects = keepOutRects([zone([2, 1, 0], 1, 0.8)])
+    expect(rects).toHaveLength(1)
+    expect(rects[0]?.u0).toBeCloseTo(1.5, 9)
+    expect(rects[0]?.u1).toBeCloseTo(2.5, 9)
+    expect(rects[0]?.v0).toBeCloseTo(0.6, 9)
+    expect(rects[0]?.v1).toBeCloseTo(1.4, 9)
+  })
+
+  test('ignores children that are not zones', () => {
+    expect(keepOutRects([opening('window', [2, 1.1, 0], 1.2, 1.4)])).toEqual([])
+  })
+})
+
+describe('toWallInput', () => {
+  test('blocks the wall where its zones are, not where the circuit says', () => {
+    const input = toWallInput(
+      circuit(),
+      wall(),
+      [zone([2, 1, 0], 1, 0.8), opening('window', [4, 1.1, 0], 1.2, 1.4)],
+      () => undefined,
+    )
+    expect(input.blocked).toHaveLength(1)
+    expect(input.blocked[0]?.u0).toBeCloseTo(1.5, 9)
+    // The window is an opening, not a keep-out — the two stay apart.
+    expect(input.openings).toHaveLength(1)
+  })
+
+  test('a wall with no zones blocks nothing', () => {
+    expect(toWallInput(circuit(), wall(), [], () => undefined).blocked).toEqual([])
   })
 })
 
@@ -130,6 +170,24 @@ describe('wallSignature', () => {
     const b = opening('door', [4, 1.05, 0], 0.9, 2.1)
     expect(wallSignature(wall(), [a, b])).toBe(wallSignature(wall(), [b, a]))
   })
+
+  test('changes when a keep-out zone is added, moved or resized', () => {
+    const bare = wallSignature(wall(), [])
+    const placed = wallSignature(wall(), [zone([2, 1, 0], 1, 0.8)])
+    const moved = wallSignature(wall(), [zone([3, 1, 0], 1, 0.8)])
+    const resized = wallSignature(wall(), [zone([2, 1, 0], 1.4, 0.8)])
+    expect(placed).not.toBe(bare)
+    expect(moved).not.toBe(placed)
+    expect(resized).not.toBe(placed)
+  })
+
+  test('a zone and an opening of the same rect are not interchangeable', () => {
+    // Both land at the same corners; the signature must still tell them apart,
+    // because one carries pipe over its lintel and the other does not.
+    const asOpening = wallSignature(wall(), [opening('window', [2, 1, 0], 1, 0.8)])
+    const asZone = wallSignature(wall(), [zone([2, 1, 0], 1, 0.8)])
+    expect(asZone).not.toBe(asOpening)
+  })
 })
 
 describe('HeatingCircuitNode schema', () => {
@@ -140,7 +198,6 @@ describe('HeatingCircuitNode schema', () => {
     expect(node.maxCircuitLength).toBe(100)
     expect(node.stripIndex).toBe(0)
     expect(node.stripCount).toBe(1)
-    expect(node.keepOut).toEqual([])
     expect(node.type).toBe('wandheizung:heatingCircuit')
     expect(node.id).toMatch(/^heatingcircuit_/)
   })

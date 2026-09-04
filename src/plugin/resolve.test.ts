@@ -1,7 +1,7 @@
 import type { AnyNode, AnyNodeId, WallNode } from '@pascal-app/core'
 import { describe, expect, test } from 'vitest'
 import { resolveCircuit } from './resolve'
-import { HeatingCircuitNode } from './schema'
+import { HeatingCircuitNode, KeepOutNode } from './schema'
 
 /**
  * A tiny fake scene: one wall with optional openings, plus the circuits on it.
@@ -50,6 +50,15 @@ const window1 = {
 } as unknown as AnyNode
 
 describe('resolveCircuit', () => {
+  /**
+   * Whether a point is genuinely *inside* the span, not merely on its edge.
+   * Pipe is laid right up against a zone's boundary, and the corner arithmetic
+   * lands there to within a rounding step — a strict comparison would read that
+   * as a violation.
+   */
+  const strictlyInside = (u: number, low: number, high: number) =>
+    u > low + 1e-6 && u < high - 1e-6
+
   test('lays a circuit on its parent wall', () => {
     const { resolve, childrenOf } = scene()
     const resolved = resolveCircuit(circuitOn('wall_1'), resolve, childrenOf)
@@ -130,17 +139,44 @@ describe('resolveCircuit', () => {
     expect(resolved?.circuit.heat.backLoss).toBeGreaterThan(0)
   })
 
-  test('a keep-out zone removes area and keeps pipe out of it', () => {
-    const { resolve, childrenOf } = scene()
-    const resolved = resolveCircuit(
-      circuitOn('wall_1', { keepOut: [{ u0: 1, v0: 0, u1: 2, v1: 2.5 }] }),
-      resolve,
-      childrenOf,
-    )
+  test('a keep-out zone on the wall removes area and keeps pipe out of it', () => {
+    // The zone is a child of the wall, not a field on the circuit: centre
+    // u = 1.5, v = 1.25, so it spans u ∈ [1, 2] over the full height.
+    const zone = KeepOutNode.parse({
+      parentId: 'wall_1',
+      position: [1.5, 1.25, 0],
+      width: 1,
+      height: 2.5,
+    }) as unknown as AnyNode
+    const { resolve, childrenOf } = scene([zone])
+    const resolved = resolveCircuit(circuitOn('wall_1'), resolve, childrenOf)
 
     expect(resolved?.circuit.area).toBeCloseTo(4.8 * 2.3 - 1 * 2.3, 6)
     for (const point of resolved?.circuit.polyline ?? []) {
-      expect(point.u > 1 && point.u < 2).toBe(false)
+      expect(strictlyInside(point.u, 1, 2)).toBe(false)
+    }
+  })
+
+  test('every circuit on the wall avoids the same zone, without being told', () => {
+    // The point of hanging zones off the wall: a second strip is not
+    // configured, and still cannot run through the zone.
+    const zone = KeepOutNode.parse({
+      parentId: 'wall_1',
+      position: [1.5, 1.25, 0],
+      width: 1,
+      height: 2.5,
+    }) as unknown as AnyNode
+    const { resolve, childrenOf } = scene([zone])
+
+    for (const stripIndex of [0, 1]) {
+      const resolved = resolveCircuit(
+        circuitOn('wall_1', { stripIndex, stripCount: 2 }),
+        resolve,
+        childrenOf,
+      )
+      for (const point of resolved?.circuit.polyline ?? []) {
+        expect(strictlyInside(point.u, 1, 2)).toBe(false)
+      }
     }
   })
 })

@@ -1,23 +1,17 @@
 'use client'
 
 import { type AnyNode, type AnyNodeId, useScene, type WallNode } from '@pascal-app/core'
-import {
-  ActionButton,
-  MetricControl,
-  PanelSection,
-  SliderControl,
-  useViewer,
-} from '@pascal-app/editor'
+import { ActionButton, PanelSection, useViewer } from '@pascal-app/editor'
 import { useMemo } from 'react'
+import { ObjectLibrary } from './library'
 import {
   type CircuitRow,
   findCircuits,
-  findManifold,
   projectWarnings,
   requiredCircuitCount,
   summarizeProject,
 } from './project'
-import { colorForIndex, HeatingCircuitNode, type KeepOutZone, ManifoldNode } from './schema'
+import { colorForIndex, HeatingCircuitNode } from './schema'
 import { wallLength } from './wall-adapter'
 
 /** Select a single node in the scene. */
@@ -66,13 +60,12 @@ export default function WandheizungPanel() {
         </span>
       </header>
 
+      <ObjectLibrary nodes={nodes} />
       <WallSection
         circuitCount={circuitsOnSelectedWall.length}
         nodes={nodes}
         wall={selectedWall}
       />
-      <KeepOutSection circuits={circuitsOnSelectedWall} wall={selectedWall} />
-      <ManifoldSection nodes={nodes} />
       <ResultsTable rows={summary.rows} />
       <Totals summary={summary} />
       {warnings.length > 0 && <Warnings messages={warnings.map((x) => x.message)} />}
@@ -165,155 +158,6 @@ function layCircuits(wall: WallNode, nodes: Record<AnyNodeId, AnyNode>) {
   }
 }
 
-/**
- * Manual keep-out rectangles for the selected wall, in wall-local metres:
- * `u` along the wall from its start, `v` up from the floor — the same frame the
- * openings use, so a zone reads the same way as a window does.
- *
- * Zones belong to the wall, not to one circuit, so an edit is written to every
- * circuit on the wall at once. Keeping them on the circuit nodes is what lets
- * each circuit re-lay itself from its own fields plus the wall.
- */
-function KeepOutSection({
-  wall,
-  circuits,
-}: {
-  wall: WallNode | null
-  circuits: HeatingCircuitNode[]
-}) {
-  if (!wall || circuits.length === 0) return null
-
-  const zones = circuits[0]?.keepOut ?? []
-
-  const write = (next: KeepOutZone[]) => {
-    const updateNodes = useScene.getState().updateNodes
-    updateNodes(
-      circuits.map((circuit) => ({
-        id: circuit.id as AnyNodeId,
-        data: { keepOut: next } as Partial<AnyNode>,
-      })),
-    )
-  }
-
-  const add = () =>
-    write([...zones, { u0: 0, v0: 0, u1: Math.min(0.5, wallLength(wall)), v1: 0.5 }])
-
-  const update = (index: number, patch: Partial<KeepOutZone>) =>
-    write(zones.map((zone, i) => (i === index ? { ...zone, ...patch } : zone)))
-
-  const remove = (index: number) => write(zones.filter((_, i) => i !== index))
-
-  return (
-    <PanelSection title={`Sperrzonen (${zones.length})`}>
-      <div className="flex flex-col gap-3 px-3 py-2">
-        {zones.map((zone, index) => (
-          // Zones have no id and are reordered only by deletion, so the index
-          // is the stable identity here.
-          // biome-ignore lint/suspicious/noArrayIndexKey: zones are positional
-          <div className="flex flex-col gap-1.5" key={index}>
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] text-sidebar-foreground/50">Zone {index + 1}</span>
-              <button
-                className="text-[11px] text-sidebar-foreground/40 hover:text-sidebar-foreground"
-                onClick={() => remove(index)}
-                type="button"
-              >
-                Entfernen
-              </button>
-            </div>
-            <div className="grid grid-cols-2 gap-1.5">
-              <MetricControl
-                label="u₀"
-                onChange={(v) => update(index, { u0: v })}
-                step={0.05}
-                unit="m"
-                value={zone.u0}
-              />
-              <MetricControl
-                label="u₁"
-                onChange={(v) => update(index, { u1: v })}
-                step={0.05}
-                unit="m"
-                value={zone.u1}
-              />
-              <MetricControl
-                label="v₀"
-                onChange={(v) => update(index, { v0: v })}
-                step={0.05}
-                unit="m"
-                value={zone.v0}
-              />
-              <MetricControl
-                label="v₁"
-                onChange={(v) => update(index, { v1: v })}
-                step={0.05}
-                unit="m"
-                value={zone.v1}
-              />
-            </div>
-          </div>
-        ))}
-        <ActionButton label="Sperrzone hinzufügen" onClick={add} />
-      </div>
-    </PanelSection>
-  )
-}
-
-/** Manifold position and the project-wide waste allowance. */
-function ManifoldSection({ nodes }: { nodes: Record<AnyNodeId, AnyNode> }) {
-  const manifold = findManifold(nodes)
-
-  const place = () => {
-    const node = ManifoldNode.parse({}) as ManifoldNode
-    useScene.getState().createNode(node as unknown as AnyNode)
-  }
-
-  const setWaste = (value: number) => {
-    if (!manifold) return
-    useScene
-      .getState()
-      .updateNode(manifold.id as AnyNodeId, { wasteFactor: value } as Partial<AnyNode>)
-  }
-
-  return (
-    <PanelSection title="Heizkreisverteiler">
-      <div className="flex flex-col gap-2 px-3 py-2">
-        {manifold ? (
-          <>
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-sidebar-foreground/60">Position</span>
-              <span className="tabular-nums text-sidebar-foreground/60">
-                {manifold.position.map((v) => v.toFixed(2)).join(' / ')}
-              </span>
-            </div>
-            <ActionButton
-              label="Auswählen"
-              onClick={() => select(manifold.id)}
-            />
-            <SliderControl
-              label="Verschnitt"
-              max={0.3}
-              min={0}
-              onChange={setWaste}
-              step={0.01}
-              unit="%"
-              value={manifold.wasteFactor}
-            />
-          </>
-        ) : (
-          <>
-            <ActionButton label="Verteiler setzen" onClick={place} />
-            <p className="text-[11px] text-sidebar-foreground/50 leading-relaxed">
-              Setzt den Verteiler im Ursprung; danach in der Szene verschieben. Die Anbindelänge
-              wird je Kreis von Hand eingetragen und zählt doppelt.
-            </p>
-          </>
-        )}
-      </div>
-    </PanelSection>
-  )
-}
-
 /** One row per circuit: wall, area, pipe length, output. */
 function ResultsTable({ rows }: { rows: CircuitRow[] }) {
   if (rows.length === 0) {
@@ -374,8 +218,11 @@ function Totals({ summary }: { summary: ReturnType<typeof summarizeProject> }) {
 
   const entries: Array<[string, string]> = [
     ['Fläche', m2(plan.area)],
-    ['Rohr netto', m(plan.pipeLength)],
-    [`Rohr inkl. ${(wasteFactor * 100).toFixed(0)} % Verschnitt`, m(plan.pipeLengthWithWaste)],
+    ['Rohr verlegt', m(plan.pipeLength)],
+    ...(summary.connectionLength > 0
+      ? ([['Anbindung Vor-/Rücklauf', m(summary.connectionLength)]] as Array<[string, string]>)
+      : []),
+    [`Rohr gesamt inkl. ${(wasteFactor * 100).toFixed(0)} % Verschnitt`, m(summary.totalPipeLength)],
     ['Leistung', w(plan.power)],
   ]
 

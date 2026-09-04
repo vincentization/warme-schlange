@@ -1,7 +1,9 @@
 import type { AnyNode, AnyNodeId, WallNode } from '@pascal-app/core'
 import { rectFromCenter } from '../calc'
 import type { LayoutParams, Rect, ThermalParams, WallInput } from '../calc'
-import type { HeatingCircuitNode } from './schema'
+import { keepOutRect } from './keepout'
+import type { HeatingCircuitNode, KeepOutNode } from './schema'
+import { KEEPOUT_KIND } from './schema'
 
 /** Fallback when neither the wall nor its level states a height. */
 const DEFAULT_WALL_HEIGHT = 2.5
@@ -34,6 +36,23 @@ export function openingRects(children: AnyNode[]): Rect[] {
     const position = opening.position
     if (!position || !width || !height) continue
     rects.push(rectFromCenter(position[0], position[1], width, height))
+  }
+  return rects
+}
+
+/**
+ * The wall's keep-out zones as wall-local rectangles.
+ *
+ * They are children of the wall, not of a circuit, and that is deliberate: the
+ * spot behind a kitchen cupboard is a fact about the wall, so a second circuit
+ * on the same wall avoids it without being told and a re-split into strips
+ * cannot lose it.
+ */
+export function keepOutRects(children: AnyNode[]): Rect[] {
+  const rects: Rect[] = []
+  for (const child of children) {
+    if ((child.type as string) !== KEEPOUT_KIND) continue
+    rects.push(keepOutRect(child as unknown as KeepOutNode))
   }
   return rects
 }
@@ -75,7 +94,7 @@ export function toWallInput(
     length: wallLength(wall),
     height: resolveWallHeight(wall, resolve),
     openings: openingRects(children),
-    blocked: circuit.keepOut,
+    blocked: keepOutRects(children),
     external: isExternalWall(wall, circuit.exposure),
   }
 }
@@ -113,19 +132,24 @@ export const toThermalParams = (circuit: HeatingCircuitNode): ThermalParams => (
 /**
  * A short signature of everything about a wall that changes where pipe may go.
  * The system module watches this to know when to re-lay a circuit — see
- * `system.tsx`.
+ * `system.tsx`. Keep-out zones are in it for exactly that reason: dragging one
+ * has to re-lay the circuits around it, and the zone is a sibling of theirs
+ * that the host's own dirty cascade knows nothing about.
  */
 export function wallSignature(wall: WallNode, children: AnyNode[]): string {
-  const openings = openingRects(children)
-    .map((r) => `${r.u0.toFixed(4)},${r.v0.toFixed(4)},${r.u1.toFixed(4)},${r.v1.toFixed(4)}`)
-    .sort()
-    .join('|')
+  const asKey = (rects: Rect[]) =>
+    rects
+      .map((r) => `${r.u0.toFixed(4)},${r.v0.toFixed(4)},${r.u1.toFixed(4)},${r.v1.toFixed(4)}`)
+      .sort()
+      .join('|')
+
   return [
     wallLength(wall).toFixed(4),
     (wall.height ?? 0).toFixed(4),
     wall.thickness ?? 0,
     wall.frontSide,
     wall.backSide,
-    openings,
+    asKey(openingRects(children)),
+    asKey(keepOutRects(children)),
   ].join(';')
 }
