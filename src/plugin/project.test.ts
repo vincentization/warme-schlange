@@ -1,11 +1,11 @@
 import type { AnyNode, AnyNodeId, WallNode } from '@pascal-app/core'
 import { describe, expect, test } from 'vitest'
-import { summarizeProject } from './project'
+import { projectWarnings, summarizeProject } from './project'
 import { ConnectionNode, HeatingCircuitNode, ManifoldNode } from './schema'
 
 /** A level, a wall on it, one circuit, and optionally the manifold on the
  * far end of that same wall. */
-function nodesOf({ manifold = true }: { manifold?: boolean } = {}) {
+function nodesOf({ manifold = true, twice = false }: { manifold?: boolean; twice?: boolean } = {}) {
   const level = {
     id: 'level_0',
     type: 'level',
@@ -22,7 +22,7 @@ function nodesOf({ manifold = true }: { manifold?: boolean } = {}) {
     parentId: 'level_0',
     visible: true,
     metadata: {},
-    children: [],
+    children: twice ? ['heatingcircuit_1', 'heatingcircuit_2'] : ['heatingcircuit_1'],
     start: [0, 0],
     end: [5, 0],
     height: 2.5,
@@ -36,6 +36,11 @@ function nodesOf({ manifold = true }: { manifold?: boolean } = {}) {
     level_0: level,
     wall_1: wall as unknown as AnyNode,
     [circuit.id]: circuit as unknown as AnyNode,
+  }
+
+  if (twice) {
+    const extra = HeatingCircuitNode.parse({ id: 'heatingcircuit_2', parentId: 'wall_1' })
+    nodes[extra.id] = extra as unknown as AnyNode
   }
 
   if (manifold) {
@@ -81,6 +86,20 @@ describe('summarizeProject', () => {
       9,
     )
     expect(summary.totalPipeLength).toBeGreaterThan(summary.plan.pipeLengthWithWaste)
+  })
+
+  test('a wall still carrying several circuits counts one, and says so', () => {
+    // A plan from before one circuit per wall. The second node lays nothing,
+    // so it must not show up in the table or the totals — but it must not
+    // vanish without a word either.
+    const single = summarizeProject(nodesOf())
+    expect(projectWarnings(single).map((w) => w.code)).not.toContain('several-circuits-on-wall')
+
+    const twice = summarizeProject(nodesOf({ twice: true }))
+    expect(twice.rows).toHaveLength(1)
+    expect(twice.plan.circuitCount).toBe(1)
+    expect(twice.plan.pipeLength).toBeCloseTo(single.plan.pipeLength, 9)
+    expect(projectWarnings(twice).map((w) => w.code)).toContain('several-circuits-on-wall')
   })
 
   test('without a manifold nothing is connected and the total is the laid pipe', () => {

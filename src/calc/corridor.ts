@@ -36,6 +36,8 @@ export type Corridor = {
   rects: Rect[]
   /** The return pipe's centreline, ordered away from the connection corner. */
   centreline: Polyline
+  /** `v` of the lane itself — the bottom of the usable area. */
+  base: number
 }
 
 /** One stretch of the connection edge that an obstacle blocks, and how high over it. */
@@ -137,6 +139,7 @@ export function returnCorridor(fields: Rect[], spacing: number): Corridor | null
   return {
     rects: rects.filter(isRealRect),
     centreline: dedupe(centreline),
+    base,
   }
 }
 

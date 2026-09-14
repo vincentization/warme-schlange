@@ -32,13 +32,6 @@ export const circuitParametrics: ParametricDescriptor<HeatingCircuitNode> = {
       ],
     },
     {
-      label: 'Kreis',
-      fields: [
-        { key: 'stripIndex', kind: 'number', min: 0, max: 63, step: 1 },
-        { key: 'stripCount', kind: 'number', min: 1, max: 64, step: 1 },
-      ],
-    },
-    {
       label: 'Temperaturen',
       fields: [
         { key: 'flowTemp', kind: 'number', unit: '°C', min: 20, max: 70, step: 1 },
@@ -130,16 +123,6 @@ export const circuitParametrics: ParametricDescriptor<HeatingCircuitNode> = {
               field: 'pipeInnerDiameter',
               severity: 'error' as const,
               msg: 'Innendurchmesser muss kleiner als der Außendurchmesser sein.',
-            },
-          ]
-        : [],
-    (n) =>
-      n.stripIndex >= n.stripCount
-        ? [
-            {
-              field: 'stripIndex',
-              severity: 'error' as const,
-              msg: 'Streifenindex liegt außerhalb der Streifenanzahl.',
             },
           ]
         : [],

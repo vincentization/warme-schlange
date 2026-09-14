@@ -26,7 +26,6 @@ export const DEFAULT_LAYOUT: LayoutParams = {
   connectionCorner: 'bottom-left',
   maxCircuitLength: 100,
   connectionLength: 0,
-  stripCount: null,
 }
 
 export const DEFAULT_THERMAL: ThermalParams = {
@@ -51,6 +50,3 @@ export const DEFAULT_THERMAL: ThermalParams = {
 export const DEFAULT_PROJECT: ProjectParams = {
   wasteFactor: 0.07,
 }
-
-/** Hard cap on automatic strip splitting, so a bad input cannot spin forever. */
-export const MAX_STRIPS = 40

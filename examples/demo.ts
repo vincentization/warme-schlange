@@ -49,7 +49,7 @@ for (const plan of plaene) {
   console.log(`\n${plan.wall.name}  —  belegbar ${plan.usableArea.toFixed(2)} m²`)
   for (const kreis of plan.circuits) {
     console.log(
-      `  Kreis ${kreis.index}: ${kreis.area.toFixed(2)} m², ` +
+      `  Kreis: ${kreis.area.toFixed(2)} m², ` +
         `${kreis.pipeLength.toFixed(1)} m Rohr, ${Math.round(kreis.power)} W ` +
         `(${kreis.heat.specificOutput.toFixed(0)} W/m², Oberfläche ${kreis.heat.surfaceTemp.toFixed(1)} °C)`,
     )

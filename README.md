@@ -3,9 +3,9 @@
 Ein Plugin für den [Pascal Editor](https://github.com/pascalorg/editor) zur Planung
 von **Wandheizungen mit Aluverbundrohr** (16 × 2 mm).
 
-Wand auswählen → Kreise anlegen. Das Plugin ermittelt die belegbare Fläche,
+Wand auswählen → Kreis anlegen. Das Plugin ermittelt die belegbare Fläche,
 verlegt Mäander oder Schnecke — senkrecht oder waagerecht, angeschlossen an einer
-wählbaren Ecke —, teilt bei Überlänge in Streifen auf und rechnet Rohrbedarf und
+wählbaren Ecke —, legt jede Wand als genau einen Heizkreis und rechnet Rohrbedarf und
 Heizleistung nach EN 1264.
 
 ## Aufbau
@@ -20,18 +20,19 @@ src/plugin/   dünner Adapter: Zod-Schema, Geometrie, Panel, Inspektor
 
 `src/calc` kennt den Editor nicht. Es rechnet auf `WallInput` — Länge, Höhe,
 Öffnungen, Sperrzonen — und liefert Polylinien und Zahlen zurück. Damit ist die
-gesamte Planungslogik ohne Canvas testbar (`npm test`, 209 Tests), und `src/plugin`
+gesamte Planungslogik ohne Canvas testbar (`npm test`, 238 Tests), und `src/plugin`
 bleibt Übersetzung zwischen Szenengraph und Rechenkern.
 
 | Datei | Aufgabe |
 |---|---|
 | `calc/area.ts` | Belegbare Fläche: Region minus Öffnungen minus Sperrzonen |
 | `calc/frame.ts` | Verlegerichtung und Anschlussecke als Koordinatenwechsel |
-| `calc/meander.ts` | Bahnpositionen, Mäanderfaltung, Verlegelänge |
+| `calc/meander.ts` | Bahnpositionen und Verlegelänge |
 | `calc/corridor.ts` | Rückführungsspur am Anschlussrand, Umfahrung von Türen |
+| `calc/traverse.ts` | Reihenfolge der Bahnen: der Gang über die Teilflächen |
 | `calc/pattern.ts` | Mäander bzw. Schnecke über die Felder eines Kreises |
 | `calc/heat.ts` | Heizleistung, Oberflächentemperatur, Rückseitenverlust |
-| `calc/plan.ts` | Streifenaufteilung, Kreise, Warnungen, Projektsumme |
+| `calc/plan.ts` | Der Kreis einer Wand, Warnungen, Projektsumme |
 | `plugin/schema.ts` | Node-Schemata (Zod) |
 | `plugin/wall-adapter.ts` | Wall-Node + Öffnungen → `WallInput` |
 | `plugin/resolve.ts` | Ein Kreis-Node → geplanter Kreis |
@@ -49,16 +50,15 @@ bleibt Übersetzung zwischen Szenengraph und Rechenkern.
 | `plugin/keepout-system.tsx` | Sperrzonen: Altbestand überführen, in der Wand halten |
 | `plugin/manifold-system.tsx` | System des Verteilers: Bodenschrank und Anbindungen |
 | `plugin/connection-system.tsx` | Anbindungen anlegen, entfernen, nachziehen |
-| `plugin/panel.tsx` | Panel: Kreise anlegen, Tabelle, Projektsumme |
+| `plugin/panel.tsx` | Panel: Kreis anlegen, Tabelle, Projektsumme |
 | `plugin/library.tsx` | Objektbibliothek: Verteiler und Sperrzone setzen |
 
 ## Node-Typen
 
 **`wandheizung:heatingCircuit`** — ein Heizkreis, Kind einer Wand. Trägt seine
-Verlege- und Thermikparameter selbst sowie `stripIndex` / `stripCount`: welchen
-vertikalen Streifen der Wand er belegt. Dadurch kann sich jeder Kreis allein aus
-der Wand neu berechnen — der Rohrverlauf wird nie gespeichert und kann darum nicht
-veralten.
+Verlege- und Thermikparameter selbst — und nichts darüber, *welchen Teil* der Wand
+er belegt: eine Wand ist ein Kreis. Dadurch kann sich der Kreis allein aus der Wand
+neu berechnen — der Rohrverlauf wird nie gespeichert und kann darum nicht veralten.
 
 **`wandheizung:manifold`** — der Heizkreisverteiler, einer pro Projekt, **Kind
 einer Wand** wie Tür, Fenster und Regal. Speichert nur seinen Platz an der Wand
@@ -84,8 +84,8 @@ Dass es ein *Node* ist und kein Feld am Kreis, ist die eigentliche Entscheidung
 *an der Wand*, genau wie ein Fenster eines ist. Also wird sie durch Zeigen auf
 die Wand gesetzt, an den Kanten auf Maß gezogen, ausgewählt, dupliziert und
 gelöscht wie alles andere. Und weil sie der **Wand** gehört und nicht einem
-Kreis, meidet sie jeder Kreis auf dieser Wand, ohne dass man es ihm sagt — und
-eine Neuaufteilung in Streifen kann sie nicht verlieren.
+Kreis, meidet sie der Kreis auf dieser Wand, ohne dass man es ihm sagt — und ein
+Wechsel von Laufrichtung oder Anschlussecke kann sie nicht verlieren.
 
 `reason` (Möbel, Sanitär, Elektro, Konstruktion, Sonstiges) ändert nichts an der
 Planung: jeder Grund hält das Rohr gleich zuverlässig fern. Es steht da, damit
@@ -128,12 +128,24 @@ unter einem Fensterband. Dort ist die senkrechte Bahn kürzer als der Bogen, der
 wendet, und das Rohrbild wird bogenlastig. Quer gelegt kehrt sich das um.
 
 **Implementiert ist nur ein Fall.** Alles unterhalb von `calc/frame.ts` —
-`freeRects`, die Streifenaufteilung, die Bahnpositionen, der Musterleger, die
+`freeRects`, die Bahnpositionen, der Gang über die Teilflächen, der Musterleger, die
 Rückführungsspur — ist für senkrechte Bahnen mit Anschluss unten links
 geschrieben. Die anderen sieben Kombinationen entstehen dadurch, dass die Wand vor
 dem Planen transponiert und gespiegelt und das Ergebnis zurückgedreht wird. Das ist
 nicht nur weniger Code: die Begründung oben, warum in `u` geschnitten wird, bleibt
 dadurch wörtlich gültig.
+
+### Bahnpositionen
+
+Jede Teilfläche wird in gleich breite Streifen geteilt, eine Bahn in der Mitte
+jedes Streifens. Die Zahl der Streifen wird aufgerundet, der Abstand ist also nie
+größer als der eingestellte.
+
+Dass die Bahnen mittig sitzen und nicht von Kante zu Kante gespannt sind, ist der
+Punkt: Öffnungen zerlegen die Wand in Rechtecke, die sich an ihren Kanten berühren.
+Eine Bahn *auf* so einer Kante würde zweimal verlegt — einmal von jedem der beiden
+Rechtecke, ein Rohr auf dem anderen. Mittig gesetzt liegen die letzte Bahn links
+und die erste Bahn rechts der Kante genau einen Verlegeabstand auseinander.
 
 ### Beide Enden an einer Stelle
 
@@ -142,6 +154,11 @@ liegen. Die **Schnecke** (bifilar) tut das von selbst: der Hinweg läuft über j
 zweite Bahn, der Rückweg über die übersprungenen, und die Enden sind die Bahnen 0
 und 1 — nebeneinander an der Anschlussecke. Nebenbei liegt so neben jedem Vorlauf
 ein Rücklauf, was die Oberflächentemperatur über die Fläche ausgleicht.
+
+Genau das macht die Schnecke aber auf eine ungeteilte Fläche angewiesen: ihre
+beiden Enden sind ihre ersten beiden Bahnen, sie kann also weder auf einen Sturz
+hinaufsteigen noch von ihm herunterkommen. Zerlegt eine Öffnung den Kreis, wird
+stattdessen ein Mäander mit Rückführung verlegt und `spiral-not-possible` gewarnt.
 
 Der **Mäander** endet naturgemäß am anderen Ende der Wand und wird deshalb in einer
 eigenen Spur zurückgeführt. Die Spur wird *vor* dem Verlegen reserviert und dem
@@ -164,26 +181,69 @@ bleibt ein Kreis mit einem Anschluss, und die Sturzfläche bleibt belegt.
    ▲ Anschlussecke
 ```
 
-Reicht die Öffnung so hoch, dass über dem Sturz kein Verlegeabstand mehr frei ist,
-gibt es keinen Weg zurück: dann entfällt die Rückführung, es wird
-`return-leg-blocked` gewarnt, und der Mäander verhält sich wie ohne Spur.
+### Der Gang über die Teilflächen
 
-### Gerade Bahnenzahl
+Eine Bahn durchquert ihr Rechteck ganz; von einer Bahn zur nächsten kommt das Rohr
+über einen geraden Zug auf der Kante, an der es gerade angekommen ist. Innerhalb
+eines Rechtecks ist das der 180°-Bogen. Zwischen zwei Rechtecken bleibt es nur dann
+ein Bogen, wenn die beiden sich in `u` berühren **und** die Kante, auf der das Rohr
+liegt, Kante von beiden ist. Sonst schneidet der Zug quer über das, was zwischen
+ihnen liegt — bei einem Fenster ein Rohr quer über die Scheibe.
 
-Jede Bahn durchquert ihr Feld ganz und legt das Rohr damit auf der
-gegenüberliegenden Kante ab. Beide Enden liegen also genau dann am Anschlussrand,
-wenn die Gesamtzahl der Bahnen **gerade** ist — der Mäander muss über seiner Spur
-enden, die Schnecke braucht beide Enden an der Ecke. Ist die Zahl ungerade, bekommt
-das breiteste Feld eine Bahn mehr. Der Abstand liegt dort dann etwas unter dem
-eingestellten; das ist thermisch die sichere Richtung.
+Die Reihenfolge ist deshalb kein „alle Felder von links nach rechts" mehr, sondern
+ein **Gang** über die Rechtecke (`calc/traverse.ts`), bei dem jeder Schritt einer
+dieser beiden Bedingungen genügen muss. Der Gang läuft immer nach rechts — ein
+Mäander wischt von dem Ende, an dem er betreten wurde, zum anderen und kann nicht
+umkehren, ohne durch die eben verlegten Bahnen zurückzulaufen.
 
-## Kreisaufteilung
+Frei ist dabei nur, an welcher Kante das Rohr ein Rechteck wieder verlässt: eine
+**gerade** Bahnenzahl gibt es an derselben Kante zurück, eine **ungerade** an der
+anderen. Die Bahnenzahl ist damit der Stellknopf des Gangs — eine Bahn mehr, mit
+etwas engerem Abstand, kehrt die Ausgangskante um —, und genau so steigt das Rohr
+vom Anschlussrand auf einen Sturz und kommt wieder herunter. Erhöht wird nur, nie
+verringert: enger ist thermisch die sichere Richtung.
 
-Ein Kreis pro vertikalem Streifen. Überschreitet die Kreislänge das Maximum
-(Default 100 m), teilt der Planer in gleich breite Streifen und erhöht die Anzahl,
-bis jeder Kreis passt — die kleinste Anzahl, die funktioniert. Über `stripCount`
-manuell überschreibbar; eine zu kleine Vorgabe wird nicht korrigiert, sondern
-gewarnt.
+### Was der Gang nicht erreicht
+
+Die Wand **neben einem Fenster** hat zwei Flächen zwischen den Pfeilern: über dem
+Fenster und darunter. Der Gang kann nur eine davon nehmen — für die andere müsste
+das Rohr in einem Pfeiler umkehren. Er nimmt die obere, denn die **Brüstung** unter
+dem Fenster liegt direkt auf der Rückführungsspur: die Rückführung läuft dort nicht
+unter ihr durch, sondern mäandert beim Vorbeikommen über sie und setzt danach in
+der Spur fort. Die Spur *ist* an dieser Stelle das Rohr der Brüstung, also bleibt
+der Abstand zu den Nachbarbahnen der Verlegeabstand, und die ganze Wand ist ein
+Kreis mit einem Anschluss.
+
+Was weder der Gang noch die Rückführung erreicht, bleibt **unbeheizt** und wird
+als `unheated-face` mit Quadratmeterzahl gemeldet — typisch die Wand hinter einer
+raumhohen Sperrzone, oder bei waagerechten Bahnen die Wand jenseits einer Tür.
+Der Planer nimmt diese Fläche heraus und verlegt den Rest neu, damit dessen
+Rückführung zu dem passt, was tatsächlich belegt ist.
+
+Bleibt am Ende gar kein Weg zurück zur Anschlussecke frei, entfällt die
+Rückführung, es wird `return-leg-blocked` gewarnt, und der Mäander verhält sich wie
+ohne Spur.
+
+## Ein Kreis pro Wand
+
+Eine Wand ist genau ein Heizkreis. Der Planer teilt nie auf — weder wenn die
+Kreislänge das Maximum (Default 100 m) überschreitet, das wird als
+`circuit-too-long` gewarnt, noch wenn eine Öffnung einen Teil der Fläche abtrennt.
+
+Das ist die Voraussetzung dafür, dass der Kreis-Node nach dem Anlegen frei
+einstellbar bleibt. Früher trug jeder Node `stripIndex` und `stripCount`, und die
+Anzahl der Kreise hing davon ab, wie die Wand verlegt war: waagerecht statt
+senkrecht, oder eine andere Anschlussecke, trennt andere Teilflächen ab und ergibt
+eine andere Rohrlänge — der Plan wollte dann mehr oder weniger Kreise, als Nodes da
+waren, und Kreise verschwanden oder fehlten. Ein Node, der nur *wie* verlegt wird
+speichert und nicht *welcher Teil*, kann durch keine Einstellung ins Leere zeigen.
+
+**Altbestand.** Szenen von vorher können mehrere Kreise auf einer Wand tragen.
+Verlegt, gezeichnet und gezählt wird nur der erste unter den Kindern der Wand; die
+übrigen lösen sich zu nichts auf, damit kein Rohr doppelt liegt, und
+`summarizeProject` warnt mit `several-circuits-on-wall`. „Zusammenfassen" im Panel
+löscht die überzähligen und behält den ersten samt Einstellungen, Farbe und
+Anbindung.
 
 ## Montageart
 
@@ -562,7 +622,7 @@ bun install
 bun dev           # http://localhost:3002
 ```
 
-Dann: Wand auswählen → Panel „Wandheizung" → **Kreise anlegen**.
+Dann: Wand auswählen → Panel „Wandheizung" → **Kreis anlegen**.
 
 #### Änderungen live nachziehen
 

@@ -3,7 +3,6 @@
  * plugin layer is only an adapter onto this.
  */
 export {
-  clipToStrip,
   EPS,
   freeRects,
   inflate,
@@ -17,16 +16,11 @@ export {
   totalArea,
 } from './area'
 export { type Corridor, returnCorridor } from './corridor'
-export { DEFAULT_LAYOUT, DEFAULT_PROJECT, DEFAULT_THERMAL, LIMITS, MAX_STRIPS } from './defaults'
+export { DEFAULT_LAYOUT, DEFAULT_PROJECT, DEFAULT_THERMAL, LIMITS } from './defaults'
 export { type LayoutFrame, layoutFrame } from './frame'
 export { heatOutput, logMeanOverTemperature } from './heat'
-export {
-  meanderFields,
-  meanderRect,
-  passPositions,
-  polylineLength,
-  positionsForCount,
-} from './meander'
+export { passPositions, polylineLength, positionsForCount } from './meander'
 export { type LaidPattern, layPattern } from './pattern'
+export { type Run, type Traversal, traverseCells } from './traverse'
 export { planProject, planWall, usableFields } from './plan'
 export type * from './types'

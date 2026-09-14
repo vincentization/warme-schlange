@@ -196,8 +196,6 @@ describe('HeatingCircuitNode schema', () => {
     expect(node.spacing).toBe(0.15)
     expect(node.edgeMargin).toBe(0.1)
     expect(node.maxCircuitLength).toBe(100)
-    expect(node.stripIndex).toBe(0)
-    expect(node.stripCount).toBe(1)
     expect(node.type).toBe('wandheizung:heatingCircuit')
     expect(node.id).toMatch(/^heatingcircuit_/)
   })

@@ -3,18 +3,16 @@ import type { ConnectionCorner, Rect, RunDirection, Vec2 } from './types'
 /**
  * The mapping between wall coordinates and the frame the layout is computed in.
  *
- * Everything downstream of here — `freeRects`, `splitIntoStrips`,
- * `passPositions`, the pattern generators, the return corridor — is written for
- * exactly one case: runs go up the wall, and the circuit is connected at the
- * bottom-left corner. The other seven combinations of direction and corner are
+ * Everything downstream of here — `freeRects`, `passPositions`, the pattern
+ * generators, the return corridor — is written for exactly one case: runs go up
+ * the wall, and the circuit is connected at the bottom-left corner. The other seven combinations of direction and corner are
  * reached by turning the wall before planning it and turning the result back
  * afterwards, rather than by teaching every one of those functions about axes
  * and orientation.
  *
  * That is not only less code. `freeRects` slices along `u` because the runs go
- * along `v` (see its own doc comment), and `splitIntoStrips` cuts strips across
- * the runs for the same reason — both of those choices stay correct for a
- * horizontal layout only because the wall is transposed before they see it.
+ * along `v` (see its own doc comment), and that choice stays correct for a
+ * horizontal layout only because the wall is transposed before it sees it.
  *
  * The mapping is a transpose (for a horizontal layout) followed by a mirror in
  * either axis (to bring the chosen corner to the origin). Neither step is the

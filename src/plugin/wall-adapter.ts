@@ -99,11 +99,7 @@ export function toWallInput(
   }
 }
 
-/**
- * The circuit's layout parameters. `stripCount` is taken from the node rather
- * than left automatic: each circuit node owns one strip, so the split is
- * already decided by the time we get here — the panel is what chooses it.
- */
+/** The circuit's layout parameters. */
 export const toLayoutParams = (circuit: HeatingCircuitNode): LayoutParams => ({
   edgeMargin: circuit.edgeMargin,
   spacing: circuit.spacing,
@@ -112,7 +108,6 @@ export const toLayoutParams = (circuit: HeatingCircuitNode): LayoutParams => ({
   connectionCorner: circuit.connectionCorner,
   maxCircuitLength: circuit.maxCircuitLength,
   connectionLength: circuit.connectionLength,
-  stripCount: circuit.stripCount,
 })
 
 export const toThermalParams = (circuit: HeatingCircuitNode): ThermalParams => ({

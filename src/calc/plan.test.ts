@@ -55,12 +55,11 @@ describe('planWall', () => {
     expect(circuit.area).toBeCloseTo(4.8 * 2.3, 9)
 
     // 4.8 × 2.3 m of usable face. The return lane takes the bottom 0.15 m of
-    // it, so the meander itself is 2.15 m tall. 4.8 m at 0.15 m spacing is 33
-    // runs — odd, so it is bumped to 34 at a pitch of 4.8/33 m, which lands the
-    // last run on the far edge. Then home: 0.15 m down into the lane, 4.8 m
-    // back along it.
-    const pitch = 4.8 / 33
-    expect(circuit.layingLength).toBeCloseTo(34 * 2.15 + 33 * pitch + 0.15 + 4.8, 6)
+    // it, so the meander itself is 2.15 m tall. 4.8 m at 0.15 m spacing is 32
+    // runs, each half a pitch in from the end of the wall — an even count, so
+    // the pipe finishes over the lane on its own. Then home: 0.15 m down into
+    // the lane and 4.8 − 0.15 m back along it, to under where it started.
+    expect(circuit.layingLength).toBeCloseTo(32 * 2.15 + 31 * 0.15 + 0.15 + 4.65, 6)
   })
 
   test('the connection to the manifold counts twice', () => {
@@ -75,42 +74,15 @@ describe('planWall', () => {
     expect(withTail.circuits[0]!.area).toBeCloseTo(withoutTail.circuits[0]!.area, 9)
   })
 
-  test('a long wall is split until every circuit fits the maximum', () => {
+  test('a long wall stays one circuit and says it is too long', () => {
+    // Splitting is not the planner's call: a circuit node stands for its wall,
+    // and a split that depended on the layout would leave nodes behind every
+    // time the run direction changed.
     const plan = planWall(wall({ length: 20 }), layout({ maxCircuitLength: 100 }), DEFAULT_THERMAL)
-    expect(plan.circuits.length).toBeGreaterThan(1)
-    for (const circuit of plan.circuits) {
-      expect(circuit.pipeLength).toBeLessThanOrEqual(100)
-    }
-    expect(plan.circuits.every((c) => c.warnings.every((w) => w.code !== 'circuit-too-long'))).toBe(
-      true,
-    )
-  })
-
-  test('splitting is minimal — one strip fewer would overrun', () => {
-    const auto = planWall(wall({ length: 20 }), layout(), DEFAULT_THERMAL)
-    const oneFewer = planWall(
-      wall({ length: 20 }),
-      layout({ stripCount: auto.circuits.length - 1 }),
-      DEFAULT_THERMAL,
-    )
-    expect(oneFewer.circuits.some((c) => c.pipeLength > 100)).toBe(true)
-  })
-
-  test('the split preserves the heated area', () => {
-    const one = planWall(wall({ length: 20 }), layout({ stripCount: 1 }), DEFAULT_THERMAL)
-    const many = planWall(wall({ length: 20 }), layout({ stripCount: 4 }), DEFAULT_THERMAL)
-    const areaOf = (p: typeof one) => p.circuits.reduce((s, c) => s + c.area, 0)
-    expect(areaOf(many)).toBeCloseTo(areaOf(one), 9)
-  })
-
-  test('a manual strip count overrides the automatic one', () => {
-    const plan = planWall(wall(), layout({ stripCount: 3 }), DEFAULT_THERMAL)
-    expect(plan.circuits).toHaveLength(3)
-  })
-
-  test('a manual strip count that overruns still warns', () => {
-    const plan = planWall(wall({ length: 20 }), layout({ stripCount: 1 }), DEFAULT_THERMAL)
+    expect(plan.circuits).toHaveLength(1)
+    expect(plan.circuits[0]!.pipeLength).toBeGreaterThan(100)
     expect(plan.circuits[0]!.warnings.map((w) => w.code)).toContain('circuit-too-long')
+    expect(plan.circuits[0]!.area).toBeCloseTo(plan.usableArea, 9)
   })
 
   test('warns when the spacing is below the bend radius', () => {
@@ -156,16 +128,52 @@ describe('planWall', () => {
     expect(c.power).toBeCloseTo(c.heat.specificOutput * c.area, 9)
   })
 
-  test('a wall with a window plans around it', () => {
+  test('a wall with a window is one circuit around it', () => {
     const plan = planWall(wall({ openings: [R(2, 1, 3, 2)] }), layout(), DEFAULT_THERMAL)
-    const c = plan.circuits[0]!
-    // No pipe inside the inflated window.
+    const circuit = plan.circuits[0]!
+
+    // The face over the window is walked onto from the piers, the face under
+    // it is swept by the return leg — nothing is left for a second circuit.
+    expect(plan.circuits).toHaveLength(1)
+    expect(circuit.area).toBeCloseTo(4.8 * 2.3 - 1.2 * 1.2, 9)
+    expect(circuit.area).toBeCloseTo(plan.usableArea, 9)
+    expect(plan.warnings.map((w) => w.code)).not.toContain('unheated-face')
+    expect(circuit.warnings.map((w) => w.code)).not.toContain('return-leg-blocked')
+
+    // No pipe inside the inflated window, and no move that is neither a run
+    // nor a bend.
     const hole = R(1.9, 0.9, 3.1, 2.1)
-    for (const p of c.polyline) {
-      const inside = p.u > hole.u0 && p.u < hole.u1 && p.v > hole.v0 && p.v < hole.v1
-      expect(inside).toBe(false)
+    for (let i = 1; i < circuit.polyline.length; i++) {
+      const a = circuit.polyline[i - 1]!
+      const b = circuit.polyline[i]!
+      expect(Math.abs(a.u - b.u) <= 1e-9 || Math.abs(a.v - b.v) <= 1e-9).toBe(true)
+      const m = { u: (a.u + b.u) / 2, v: (a.v + b.v) / 2 }
+      expect(m.u > hole.u0 && m.u < hole.u1 && m.v > hole.v0 && m.v < hole.v1).toBe(false)
     }
-    expect(c.area).toBeCloseTo(4.8 * 2.3 - 1.2 * 1.2, 9)
+  })
+
+  test('direction and corner re-lay the same one circuit, whatever is on the wall', () => {
+    // The point of one circuit per wall: every setting a circuit node carries
+    // can be changed after the circuit was put on the wall, and the wall still
+    // wants exactly the one node it has.
+    const walls = [
+      wall(),
+      wall({ length: 20 }),
+      wall({ openings: [R(2, 1, 3, 2)] }),
+      wall({ openings: [R(2, 0, 3, 2)] }),
+      wall({ openings: [R(1, 1, 1.8, 2), R(3, 0, 4, 2)] }),
+      wall({ blocked: [R(2, 0, 2.5, 2.5)] }),
+    ]
+    for (const w of walls) {
+      for (const runDirection of ['vertical', 'horizontal'] as const) {
+        for (const connectionCorner of ['bottom-left', 'bottom-right', 'top-left', 'top-right'] as const) {
+          for (const pattern of ['meander', 'spiral'] as const) {
+            const plan = planWall(w, layout({ runDirection, connectionCorner, pattern }), DEFAULT_THERMAL)
+            expect(plan.circuits).toHaveLength(1)
+          }
+        }
+      }
+    }
   })
 
   test('horizontal runs beat vertical ones on a wall that is long and low', () => {
@@ -229,7 +237,7 @@ describe('planWall', () => {
   test('a door costs pipe for the way home but no heated face', () => {
     // A 1 × 2 m door at u 2…3, reaching the floor and so cutting the lane.
     const doored = wall({ openings: [R(2, 0, 3, 2)] })
-    const plan = planWall(doored, layout({ stripCount: 1 }), DEFAULT_THERMAL)
+    const plan = planWall(doored, layout(), DEFAULT_THERMAL)
     const circuit = plan.circuits[0]!
 
     expect(circuit.warnings.map((w) => w.code)).not.toContain('return-leg-blocked')
@@ -239,10 +247,24 @@ describe('planWall', () => {
     expect(circuit.area).toBeCloseTo(plan.usableArea, 9)
   })
 
-  test('a door that reaches the ceiling leaves no way home, and says so', () => {
+  test('a door that reaches the ceiling leaves the far side unheated, and says so', () => {
+    // Nothing crosses an opening that runs the full height, so the wall beyond
+    // it cannot be reached. It is not given a circuit of its own — the wall
+    // stays one — and the side that is reached still comes home in its lane.
     const blocking = wall({ openings: [R(2, 0, 3, 2.4)] })
-    const plan = planWall(blocking, layout({ stripCount: 1 }), DEFAULT_THERMAL)
-    expect(plan.circuits[0]!.warnings.map((w) => w.code)).toContain('return-leg-blocked')
+    const plan = planWall(blocking, layout(), DEFAULT_THERMAL)
+    const circuit = plan.circuits[0]!
+
+    expect(plan.circuits).toHaveLength(1)
+    expect(circuit.warnings.map((w) => w.code)).not.toContain('return-leg-blocked')
+    expect(plan.warnings.map((w) => w.code)).toContain('unheated-face')
+    // The near side only: u 0.1 … 1.9.
+    expect(circuit.area).toBeCloseTo(1.8 * 2.3, 9)
+    expect(Math.max(...circuit.polyline.map((p) => p.u))).toBeLessThanOrEqual(1.9 + 1e-9)
+
+    const [start, end] = [circuit.polyline[0]!, circuit.polyline[circuit.polyline.length - 1]!]
+    expect(end.v).toBeCloseTo(0.1, 9)
+    expect(Math.abs(start.u - end.u)).toBeLessThan(1e-9)
   })
 })
 

@@ -1,9 +1,9 @@
-import { clipToStrip, EPS, freeRects, inflate, totalArea } from './area'
-import { LIMITS, MAX_STRIPS } from './defaults'
+import { EPS, freeRects, inflate, totalArea } from './area'
+import { LIMITS } from './defaults'
 import { layoutFrame } from './frame'
 import { heatOutput } from './heat'
 import { polylineLength } from './meander'
-import { layPattern } from './pattern'
+import { type LaidPattern, layPattern } from './pattern'
 import type {
   Circuit,
   LayoutParams,
@@ -29,15 +29,14 @@ export function usableFields(wall: WallInput, layout: LayoutParams): Rect[] {
   return freeRects(region, obstacles)
 }
 
-/** Build one circuit from the fields falling inside a single strip. */
+/** Build the wall's circuit from its already laid-out fields. */
 function buildCircuit(
   wall: WallInput,
   fields: Rect[],
-  index: number,
+  laid: LaidPattern,
   layout: LayoutParams,
   thermal: ThermalParams,
 ): Circuit {
-  const laid = layPattern(fields, layout.spacing, layout.pattern)
   const polyline = laid.polyline
   const layingLength = polylineLength(polyline)
   const pipeLength = layingLength + 2 * layout.connectionLength
@@ -65,8 +64,7 @@ function buildCircuit(
   }
 
   return {
-    index,
-    id: `${wall.id}#${index}`,
+    id: `${wall.id}#1`,
     fields,
     area,
     layingLength,
@@ -78,26 +76,55 @@ function buildCircuit(
   }
 }
 
-/** Split the usable fields into `count` equal-width strips across the runs. */
-function splitIntoStrips(fields: Rect[], count: number): Rect[][] {
-  if (count <= 1) return [fields]
+/** Guards the re-laying loop below against a pathological decomposition. */
+const MAX_RELAYS = 16
 
-  const u0 = Math.min(...fields.map((f) => f.u0))
-  const u1 = Math.max(...fields.map((f) => f.u1))
-  const width = (u1 - u0) / count
+/**
+ * Lay the circuit over the part of the wall it can reach.
+ *
+ * What the pattern hands back as unreachable changes the rest: the return lane
+ * is reserved across every field it is given, and a lane planned for a face the
+ * pipe never gets to can have no way home — beside a keep-out zone that runs the
+ * full height, the lane would have to pass through the zone. So the unreachable
+ * part is taken out and the rest laid again, until what comes back is whole.
+ * Only its own part is taken out: the lane under a stranded field is still pipe
+ * and still heats.
+ */
+function layReachable(
+  wall: WallInput,
+  fields: Rect[],
+  layout: LayoutParams,
+  thermal: ThermalParams,
+): Circuit {
+  let group = fields
+  let laid = layPattern(group, layout.spacing, layout.pattern)
 
-  return Array.from({ length: count }, (_, i) =>
-    clipToStrip(fields, u0 + i * width, i === count - 1 ? u1 : u0 + (i + 1) * width),
-  )
+  for (let guard = 0; laid.leftover.length > 0 && guard < MAX_RELAYS; guard++) {
+    const rest = group.flatMap((field) => freeRects(field, laid.leftover))
+    if (totalArea(rest) <= EPS) break
+    group = rest
+    laid = layPattern(group, layout.spacing, layout.pattern)
+  }
+
+  const reached = group.flatMap((field) => freeRects(field, laid.leftover))
+  return buildCircuit(wall, reached, laid, layout, thermal)
 }
 
 /**
- * Plan every circuit on one wall.
+ * Plan the circuit on one wall.
  *
- * When `layout.stripCount` is set the wall is split into exactly that many
- * strips. Otherwise the planner starts from one circuit and adds strips until
- * every circuit fits under `maxCircuitLength` — the first count that works
- * wins, so a wall is never divided more than it has to be.
+ * A wall is always exactly one circuit. The planner never splits it — not when
+ * the pipe runs past `maxCircuitLength`, which is warned about instead, and not
+ * where an opening cuts a part of the face off. That is what lets a circuit node
+ * stand for its wall: turning the runs on their side or moving the connection
+ * corner re-lays the same one circuit, where a split would have wanted a
+ * different number of nodes for every orientation.
+ *
+ * What the pipe cannot reach without crossing an opening — the wall beyond a
+ * keep-out zone that runs the full height, say — stays unheated and is reported
+ * with its area. Most of what an opening cuts off is reached, though: the face
+ * over a window is walked onto from the piers, and the sill face under it is
+ * swept by the return leg on its way home (see `pattern.ts`).
  */
 export function planWall(
   wall: WallInput,
@@ -132,30 +159,27 @@ export function planWall(
       code: 'no-usable-area',
       message: 'Keine belegbare Fläche — Randabstand, Öffnungen und Sperrzonen prüfen.',
     })
-    return { wall, usableArea: 0, circuits: [], pipeLength: 0, power: 0, warnings: wallWarnings }
+    return {
+      wall,
+      usableArea: 0,
+      circuits: [],
+      pipeLength: 0,
+      power: 0,
+      warnings: wallWarnings,
+    }
   }
 
-  const build = (count: number) =>
-    splitIntoStrips(fields, count)
-      .map((stripFields, i) => ({ stripFields, i }))
-      .filter(({ stripFields }) => totalArea(stripFields) > EPS)
-      .map(({ stripFields }, index) =>
-        buildCircuit(framed, stripFields, index + 1, layout, thermal),
-      )
+  const circuits = [layReachable(framed, fields, layout, thermal)]
 
-  let circuits: Circuit[]
-  if (layout.stripCount !== null) {
-    circuits = build(Math.max(1, Math.floor(layout.stripCount)))
-  } else {
-    let count = 1
-    circuits = build(count)
-    while (
-      count < MAX_STRIPS &&
-      circuits.some((c) => c.pipeLength > layout.maxCircuitLength + EPS)
-    ) {
-      count += 1
-      circuits = build(count)
-    }
+  const laidArea = circuits.reduce((sum, c) => sum + c.area, 0)
+  if (usableArea - laidArea > EPS) {
+    wallWarnings.push({
+      code: 'unheated-face',
+      message:
+        `${(usableArea - laidArea).toFixed(2)} m² bleiben unbeheizt — der Kreis erreicht diese ` +
+        'Teilfläche nicht, ohne eine Öffnung oder Sperrzone zu kreuzen (z. B. hinter einer ' +
+        'raumhohen Sperrzone). Anschlussecke oder Laufrichtung ändern.',
+    })
   }
 
   const restored = circuits.map((circuit) => ({

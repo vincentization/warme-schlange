@@ -93,14 +93,6 @@ export type LayoutParams = {
    * (flow + return) towards every circuit on the wall.
    */
   connectionLength: number
-  /**
-   * Number of strips to split the wall into — one circuit each. Strips run
-   * across the pipe runs, so they are columns for a vertical layout and bands
-   * for a horizontal one, and they are counted from the connection corner.
-   * `null` lets the planner choose the smallest count that keeps every circuit
-   * under `maxCircuitLength`.
-   */
-  stripCount: number | null
 }
 
 /** Thermal parameters — everything the EN 1264 style output model needs. */
@@ -171,17 +163,18 @@ export type WarningCode =
   | 'surface-too-warm'
   | 'no-usable-area'
   | 'return-leg-blocked'
+  | 'spiral-not-possible'
+  | 'unheated-face'
+  | 'several-circuits-on-wall'
 
 export type Warning = {
   code: WarningCode
   message: string
 }
 
-/** One heating circuit: a single strip of the wall, laid out and evaluated. */
+/** The heating circuit of one wall, laid out and evaluated. */
 export type Circuit = {
-  /** 1-based index of the circuit on its wall. */
-  index: number
-  /** Stable id, `<wallId>#<index>`. */
+  /** Stable id, `<wallId>#1`. */
   id: string
   /** The rectangles this circuit actually covers. */
   fields: Rect[]
@@ -204,6 +197,7 @@ export type WallPlan = {
   wall: WallInput
   /** The free area after margins, openings and keep-out zones. */
   usableArea: number
+  /** The wall's circuit — exactly one, or none when there is no usable face. */
   circuits: Circuit[]
   /** Sum of `pipeLength` over the circuits, m (no waste allowance). */
   pipeLength: number

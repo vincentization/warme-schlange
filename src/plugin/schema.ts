@@ -134,29 +134,19 @@ export const CONNECTION_CORNER_LABELS: Record<ConnectionCorner, string> = {
 }
 
 /**
- * One heating circuit on one wall.
+ * The heating circuit of one wall.
  *
  * The node is a child of the wall it heats, so it inherits the wall's local
  * frame for free — the same frame doors and windows are positioned in. A wall
- * carrying more than one circuit has one of these per strip, each knowing its
- * own `stripIndex` out of `stripCount`, which is what keeps every circuit able
- * to re-lay itself from the wall alone.
+ * carries exactly one: the node stores how the pipe is laid, never which part
+ * of the wall it covers, so changing the run direction or the connection corner
+ * re-lays the same circuit instead of asking for a different set of nodes.
  */
 export const HeatingCircuitNode = BaseNode.extend({
   id: objectId('heatingcircuit'),
   type: nodeType('wandheizung:heatingCircuit'),
   /** Always the wall origin — the pipe geometry carries its own coordinates. */
   position: z.tuple([z.number(), z.number(), z.number()]).default([0, 0, 0]),
-
-  // --- Which slice of the wall this circuit covers -------------------------
-  /**
-   * 0-based index of this circuit's strip. Strips run across the pipe runs —
-   * columns for a vertical layout, bands for a horizontal one — and are counted
-   * from the connection corner, so circuit 0 is the one nearest the manifold.
-   */
-  stripIndex: z.number().int().min(0).default(0),
-  /** How many strips the wall is divided into. */
-  stripCount: z.number().int().min(1).default(1),
 
   // --- Layout --------------------------------------------------------------
   /** Clear distance from wall edges and openings, m. */
@@ -282,8 +272,9 @@ export const CONNECTION_KIND = 'wandheizung:connection'
 export const KEEPOUT_KIND = 'wandheizung:keepOut'
 
 /**
- * Circuit colours, handed out by strip index. Distinct hues at similar
- * lightness so several circuits on one wall stay tellable apart.
+ * Circuit colours, handed out one per wall in the order walls get their
+ * circuit. Distinct hues at similar lightness so neighbouring walls stay
+ * tellable apart.
  */
 export const CIRCUIT_COLORS = [
   '#e0523f',

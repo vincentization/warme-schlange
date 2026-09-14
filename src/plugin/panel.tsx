@@ -8,7 +8,6 @@ import {
   type CircuitRow,
   findCircuits,
   projectWarnings,
-  requiredCircuitCount,
   summarizeProject,
 } from './project'
 import { colorForIndex, HeatingCircuitNode } from './schema'
@@ -93,7 +92,6 @@ function WallSection({
     )
   }
 
-  const apply = () => layCircuits(wall, nodes)
   const clear = () => {
     const deleteNodes = useScene.getState().deleteNodes
     deleteNodes(
@@ -111,15 +109,18 @@ function WallSection({
           <span className="text-sidebar-foreground/60">{m(wallLength(wall))}</span>
         </div>
         <div className="flex gap-2">
-          <ActionButton
-            label={circuitCount > 0 ? 'Neu berechnen' : 'Kreise anlegen'}
-            onClick={apply}
-          />
+          {circuitCount === 0 && (
+            <ActionButton label="Kreis anlegen" onClick={() => layCircuit(wall, nodes)} />
+          )}
+          {circuitCount > 1 && (
+            <ActionButton label="Zusammenfassen" onClick={() => mergeCircuits(wall, nodes)} />
+          )}
           {circuitCount > 0 && <ActionButton label="Entfernen" onClick={clear} />}
         </div>
         <p className="text-[11px] text-sidebar-foreground/50 leading-relaxed">
-          Teilt die belegbare Fläche in gleich breite vertikale Streifen, einen Kreis je Streifen.
-          Streifenanzahl und alle Parameter danach im Inspektor je Kreis.
+          Eine Wand ist ein Heizkreis. Der Rohrverlauf folgt der Wand, ihren Öffnungen und
+          Sperrzonen von selbst; Verlegeart, Laufrichtung und Anschlussecke lassen sich danach
+          jederzeit im Inspektor ändern.
         </p>
       </div>
     </PanelSection>
@@ -127,35 +128,45 @@ function WallSection({
 }
 
 /**
- * Replace the wall's circuits with a freshly split set.
+ * Put a circuit on a wall that has none.
  *
- * The strip count comes from the planner: the smallest number of strips that
- * keeps every circuit under the maximum length. Existing circuits on the wall
- * are reused as the template, so a re-run keeps whatever the user has tuned.
+ * Settings come from the most recently laid circuit in the project, so a second
+ * wall starts out the way the first one was tuned; the colour is the next one
+ * along, one per wall.
  */
-function layCircuits(wall: WallNode, nodes: Record<AnyNodeId, AnyNode>) {
-  const scene = useScene.getState()
-  const existing = findCircuits(nodes).filter((circuit) => circuit.parentId === wall.id)
-  const template = existing[0] ?? (HeatingCircuitNode.parse({}) as HeatingCircuitNode)
+function layCircuit(wall: WallNode, nodes: Record<AnyNodeId, AnyNode>) {
+  const circuits = findCircuits(nodes)
+  const template = circuits[circuits.length - 1] ?? (HeatingCircuitNode.parse({}) as HeatingCircuitNode)
+  const walls = new Set(circuits.map((circuit) => circuit.parentId))
 
-  const count = requiredCircuitCount(template, wall, nodes)
-  if (count === 0) {
-    // Nothing can be laid — leave the wall alone rather than deleting silently.
-    return
-  }
+  const node = HeatingCircuitNode.parse({
+    ...template,
+    id: undefined,
+    parentId: wall.id,
+    color: colorForIndex(walls.size),
+  })
+  useScene.getState().createNode(node as unknown as AnyNode, wall.id as AnyNodeId)
+}
 
-  scene.deleteNodes(existing.map((circuit) => circuit.id as AnyNodeId))
-  for (let index = 0; index < count; index++) {
-    const node = HeatingCircuitNode.parse({
-      ...template,
-      id: undefined,
-      parentId: wall.id,
-      stripIndex: index,
-      stripCount: count,
-      color: colorForIndex(index),
-    })
-    scene.createNode(node as unknown as AnyNode, wall.id as AnyNodeId)
-  }
+/**
+ * Reduce a wall to the one circuit it is laid as.
+ *
+ * Plans from before one circuit per wall can carry several. The first keeps its
+ * settings, its colour and its connection to the manifold — it is the one that
+ * is already drawn — and the rest go.
+ */
+function mergeCircuits(wall: WallNode, nodes: Record<AnyNodeId, AnyNode>) {
+  const onWall = new Set(
+    findCircuits(nodes)
+      .filter((circuit) => circuit.parentId === wall.id)
+      .map((circuit) => circuit.id as string),
+  )
+  // The same order `resolveCircuit` picks the laid one by: the wall's children.
+  const ordered = (wall.children ?? []).filter((id) => onWall.has(id as string))
+  const keep = ordered[0] ?? [...onWall][0]
+  useScene
+    .getState()
+    .deleteNodes([...onWall].filter((id) => id !== keep).map((id) => id as AnyNodeId))
 }
 
 /** One row per circuit: wall, area, pipe length, output. */
@@ -195,7 +206,6 @@ function ResultsTable({ rows }: { rows: CircuitRow[] }) {
                     />
                     <span className="truncate">
                       {row.wallName}
-                      <span className="text-sidebar-foreground/40"> #{row.index}</span>
                     </span>
                   </span>
                 </td>

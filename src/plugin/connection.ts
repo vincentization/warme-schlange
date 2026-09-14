@@ -279,8 +279,6 @@ export function connectionSignature(
     circuit.connectionCorner,
     circuit.edgeMargin,
     circuit.maxCircuitLength,
-    circuit.stripIndex,
-    circuit.stripCount,
     circuit.pipeOuterDiameter,
   ].join(';')
 }

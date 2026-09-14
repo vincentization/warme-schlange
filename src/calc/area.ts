@@ -156,9 +156,3 @@ function mergeHorizontally(slabs: Rect[]): Rect[] {
 
 /** Total area of a set of (non-overlapping) rectangles. */
 export const totalArea = (rects: Rect[]) => rects.reduce((sum, r) => sum + rectArea(r), 0)
-
-/** Clip a set of rectangles to a vertical strip `[u0, u1]`. */
-export function clipToStrip(rects: Rect[], u0: number, u1: number): Rect[] {
-  const strip: Rect = { u0, v0: Number.NEGATIVE_INFINITY, u1, v1: Number.POSITIVE_INFINITY }
-  return rects.map((r) => intersect(r, strip)).filter((r): r is Rect => r !== null)
-}

@@ -1,5 +1,5 @@
 import type { AnyNode, AnyNodeId, WallNode } from '@pascal-app/core'
-import { DEFAULT_PROJECT, planProject, planWall } from '../calc'
+import { DEFAULT_PROJECT, planProject } from '../calc'
 import type { Circuit, ProjectPlan, Warning } from '../calc'
 import { resolveConnection } from './connection'
 import { resolveCircuit } from './resolve'
@@ -11,14 +11,31 @@ import {
   MANIFOLD_KIND,
   type ManifoldNode,
 } from './schema'
-import { toLayoutParams, toThermalParams, toWallInput } from './wall-adapter'
+
+/**
+ * More than one circuit node on a wall.
+ *
+ * A wall is one circuit, and only the first node on it is laid — see
+ * `resolveCircuit`. Plans from before that rule can still carry a node per strip,
+ * and the extra ones would otherwise just vanish from the table without a word.
+ */
+const severalCircuits = (wallName: string, nodes: number): Warning[] =>
+  nodes <= 1
+    ? []
+    : [
+        {
+          code: 'several-circuits-on-wall',
+          message:
+            `${wallName}: ${nodes} Heizkreise angelegt, verlegt wird einer je Wand — ` +
+            'im Panel „Zusammenfassen" drücken.',
+        },
+      ]
 
 /** One row of the panel's table. */
 export type CircuitRow = {
   nodeId: string
   wallId: string
   wallName: string
-  index: number
   color: string
   area: number
   pipeLength: number
@@ -92,17 +109,19 @@ export function summarizeProject(nodes: Record<AnyNodeId, AnyNode>): ProjectSumm
   const byWall = new Map<string, { wall: WallNode; circuits: Circuit[]; warnings: Warning[] }>()
 
   for (const node of circuitNodes) {
+    // A second node on an already counted wall is never laid — see
+    // `resolveCircuit` — and must not be counted either.
+    if (node.parentId && byWall.has(node.parentId)) continue
     const resolved = resolveCircuit(node, resolve, children)
     if (!resolved) continue
 
     const wall = nodes[node.parentId as AnyNodeId] as unknown as WallNode
-    const { circuit, wallInput } = resolved
+    const { circuit, wallInput, wallWarnings } = resolved
 
     rows.push({
       nodeId: node.id,
       wallId: wall.id,
       wallName: wallInput.name,
-      index: node.stripIndex + 1,
       color: node.color,
       area: circuit.area,
       pipeLength: circuit.pipeLength,
@@ -113,15 +132,13 @@ export function summarizeProject(nodes: Record<AnyNodeId, AnyNode>): ProjectSumm
       warnings: circuit.warnings,
     })
 
-    const entry = byWall.get(wall.id)
-    if (entry) {
-      entry.circuits.push(circuit)
-    } else {
-      // Wall-level warnings (spacing) come from a full plan of the wall; take
-      // them once, from the first circuit that names this wall.
-      const full = planWall(wallInput, toLayoutParams(node), toThermalParams(node))
-      byWall.set(wall.id, { wall, circuits: [circuit], warnings: full.warnings })
-    }
+    // One circuit resolves per wall, so this is the wall's only entry.
+    const nodesOnWall = circuitNodes.filter((c) => c.parentId === wall.id).length
+    byWall.set(wall.id, {
+      wall,
+      circuits: [circuit],
+      warnings: [...wallWarnings, ...severalCircuits(wallInput.name, nodesOnWall)],
+    })
   }
 
   const manifold = findManifold(nodes)
@@ -144,7 +161,7 @@ export function summarizeProject(nodes: Record<AnyNodeId, AnyNode>): ProjectSumm
     warnings: entry.warnings,
   }))
 
-  rows.sort((a, b) => a.wallName.localeCompare(b.wallName) || a.index - b.index)
+  rows.sort((a, b) => a.wallName.localeCompare(b.wallName))
 
   const plan = planProject(wallPlans, { wasteFactor })
   // Connection runs are measured, not estimated, so they are added to the net
@@ -161,24 +178,6 @@ export function summarizeProject(nodes: Record<AnyNodeId, AnyNode>): ProjectSumm
     connectionLength,
     totalPipeLength: (plan.pipeLength + connectionLength) * (1 + wasteFactor),
   }
-}
-
-/**
- * How many circuits a wall needs, given a circuit's settings — the automatic
- * split, used when the panel first lays circuits onto a wall.
- */
-export function requiredCircuitCount(
-  template: HeatingCircuitNode,
-  wall: WallNode,
-  nodes: Record<AnyNodeId, AnyNode>,
-): number {
-  const wallInput = toWallInput(template, wall, childrenOf(nodes)(wall), (id) => nodes[id])
-  const plan = planWall(
-    wallInput,
-    { ...toLayoutParams(template), stripCount: null },
-    toThermalParams(template),
-  )
-  return Math.max(plan.circuits.length, 0)
 }
 
 /** Warnings across the whole project, de-duplicated by message. */

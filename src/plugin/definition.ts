@@ -52,8 +52,6 @@ export const circuitDefinition: CircuitDefinition = {
     visible: true,
     metadata: {},
     position: [0, 0, 0],
-    stripIndex: 0,
-    stripCount: 1,
     edgeMargin: DEFAULT_LAYOUT.edgeMargin,
     spacing: DEFAULT_LAYOUT.spacing,
     pattern: DEFAULT_LAYOUT.pattern,
