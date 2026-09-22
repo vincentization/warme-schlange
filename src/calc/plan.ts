@@ -5,7 +5,7 @@ import { layoutFrame } from './frame'
 import { heatOutput } from './heat'
 import { polylineLength } from './meander'
 import { type LaidPattern, layPattern } from './pattern'
-import type { LooseTop } from './traverse'
+import type { LooseJoin } from './traverse'
 import type {
   Circuit,
   LayoutParams,
@@ -100,19 +100,23 @@ export function layReachable(
   fields: Rect[],
   spacing: number,
   pattern: PipePattern,
-  looseTop: LooseTop | null = null,
+  looseJoin: LooseJoin | null = null,
+  fixedPitch = false,
 ): { laid: LaidPattern; reached: Rect[] } {
   let group = fields
-  let laid = layPattern(group, spacing, pattern, looseTop)
+  let laid = layPattern(group, spacing, pattern, looseJoin, fixedPitch)
 
   for (let guard = 0; laid.leftover.length > 0 && guard < MAX_RELAYS; guard++) {
     const rest = group.flatMap((field) => freeRects(field, laid.leftover))
     if (totalArea(rest) <= EPS) break
     group = rest
-    laid = layPattern(group, spacing, pattern, looseTop)
+    laid = layPattern(group, spacing, pattern, looseJoin, fixedPitch)
   }
 
-  return { laid, reached: group.flatMap((field) => freeRects(field, laid.leftover)) }
+  // What was given up for the raster gets no pipe either, but it needs no
+  // second attempt: the pipe went past it and chose not to turn there.
+  const bare = [...laid.leftover, ...laid.givenUp]
+  return { laid, reached: group.flatMap((field) => freeRects(field, bare)) }
 }
 
 /**

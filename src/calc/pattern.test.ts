@@ -139,6 +139,7 @@ describe('layPattern — meander', () => {
       polyline: [],
       patternFields: [],
       leftover: [],
+      givenUp: [],
       warnings: [],
     })
   })

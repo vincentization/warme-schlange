@@ -40,8 +40,6 @@ export const floorCircuitDefinition: FloorCircuitDefinition = {
     position: [0, 0, 0],
     slabId: '',
     anchor: [0, 0],
-    stripIndex: 0,
-    stripCount: 1,
     edgeMargin: DEFAULT_FLOOR_LAYOUT.edgeMargin,
     spacing: DEFAULT_FLOOR_LAYOUT.spacing,
     pattern: DEFAULT_FLOOR_LAYOUT.pattern,
@@ -62,10 +60,15 @@ export const floorCircuitDefinition: FloorCircuitDefinition = {
     deletable: true,
     duplicable: false,
     groupable: false,
+    /** Placed by pointing at a room's floor, not dropped as a finished instance. */
+    drawTool: true,
   },
 
   parametrics: floorCircuitParametrics,
   geometry: (node, ctx: GeometryContext) => floorCircuitGeometry(node, ctx),
+  // Pick the kind in the library, click the floor of the room — so which room
+  // is heated is the room that was clicked. See `floor-circuit-tool`.
+  tool: () => import('./floor-circuit-tool'),
   system: { module: () => import('./floor-system'), priority: 5 },
 
   presentation: {
@@ -77,7 +80,7 @@ export const floorCircuitDefinition: FloorCircuitDefinition = {
 
   mcp: {
     description:
-      'A floor-heating circuit: multilayer composite pipe laid as a meander or a concentric spiral on one room\'s slab, with pipe length and EN 1264 heat output. Child of a level; names its slab by slabId. A large room is split into several circuits (stripIndex of stripCount).',
+      'A floor-heating circuit: multilayer composite pipe laid as a meander or a concentric spiral on one room\'s slab, with pipe length and EN 1264 heat output. Child of a level; names its slab by slabId. One circuit per slab — never split automatically; a circuit past maxCircuitLength is only warned about, and a large room is split by drawing several slabs.',
   },
 }
 

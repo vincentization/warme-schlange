@@ -62,8 +62,6 @@ export const DEFAULT_FLOOR_LAYOUT: FloorLayoutParams = {
   connectionCorner: 'bottom-left',
   maxCircuitLength: 100,
   connectionLength: 0,
-  stripIndex: 0,
-  stripCount: 1,
 }
 
 export const DEFAULT_FLOOR_THERMAL: ThermalParams = {

@@ -24,10 +24,9 @@ export {
   DEFAULT_THERMAL,
   LIMITS,
 } from './defaults'
-export { bandCuts, bandFields } from './floor/bands'
 export { roomFields } from './floor/fields'
 export { type RoomFrame, roomFrame } from './floor/frame'
-export { MAX_STRIPS, planRoom, suggestStripCount } from './floor/plan'
+export { planRoom } from './floor/plan'
 export { concentricSpiral } from './floor/spiral'
 export type { FloorCircuit, FloorLayoutParams, RoomInput, RoomPlan } from './floor/types'
 export {
@@ -62,6 +61,6 @@ export {
   type WallPoint,
   type WallRoute,
 } from './route'
-export { type LooseTop, type Run, type Traversal, traverseCells } from './traverse'
+export { type LooseJoin, type Run, type Traversal, traverseCells } from './traverse'
 export { layReachable, planProject, planWall, usableFields } from './plan'
 export type * from './types'

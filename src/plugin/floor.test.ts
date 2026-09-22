@@ -254,9 +254,34 @@ describe('project summary', () => {
     expect(projectWarnings(summary).map((w) => w.code)).not.toContain('connection-off-walls')
   })
 
-  test('names each part of a split room', () => {
-    const nodes = room({ manifold: false, circuit: { stripCount: 2, stripIndex: 1 } })
+  test('lays a room too long for one circuit whole, and warns', () => {
+    const nodes = room({ manifold: false, circuit: { maxCircuitLength: 20 } })
     const summary = summarizeProject(nodes as Record<AnyNodeId, AnyNode>)
-    expect(summary.rows[0]?.hostName).toBe('Wohnen 2/2')
+    expect(summary.rows).toHaveLength(1)
+    expect(summary.rows[0]?.hostName).toBe('Wohnen')
+    expect(summary.rows[0]?.pipeLength).toBeGreaterThan(20)
+    expect(summary.rows[0]?.area).toBeCloseTo(4.6 * 3.6, 1)
+    expect(projectWarnings(summary).map((w) => w.code)).toContain('circuit-too-long')
+  })
+
+  test('lays only the first of several circuits on a slab, over the whole room', () => {
+    // A plan from when a room was split into a node per part.
+    const nodes = room({ manifold: false, circuit: { stripIndex: 0, stripCount: 2 } })
+    const second = FloorCircuitNode.parse({
+      id: 'floorcircuit_2',
+      parentId: 'level_0',
+      slabId: 'slab_1',
+      anchor: [2.5, 2],
+      stripIndex: 1,
+      stripCount: 2,
+    })
+    nodes[second.id] = second as unknown as AnyNode
+    ;(nodes.level_0 as unknown as { children: string[] }).children.push(second.id)
+
+    expect(resolveFloorCircuit(second, (id) => nodes[id])).toBeNull()
+    const summary = summarizeProject(nodes as Record<AnyNodeId, AnyNode>)
+    expect(summary.rows.map((row) => row.nodeId)).toEqual(['floorcircuit_1'])
+    expect(summary.rows[0]?.area).toBeCloseTo(4.6 * 3.6, 1)
+    expect(projectWarnings(summary).map((w) => w.code)).toContain('several-circuits-on-slab')
   })
 })

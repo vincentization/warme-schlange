@@ -1,118 +1,134 @@
-import { EPS, isRealRect } from '../area'
+import { isRealRect } from '../area'
+import { EPS } from '../area'
 import { boundsOf, type Shape } from '../geom/polygon'
 import { freeIntervals, stripIntervals } from '../geom/scan'
 import type { Rect } from '../types'
 
-/** Interval ends are rounded to this, m, so strips that agree merge. */
-const SNAP = 1e-6
+/**
+ * The lanes the runs of a room are laid on.
+ *
+ * One raster for the whole room, worked out once from its width: every run of
+ * the circuit sits on a lane of this raster, whatever it has to go round on the
+ * way. That is the point of it. Laying each part of a room on a raster of its
+ * own — the piece left of a keep-out zone, the piece under it, the piece right
+ * of it — is what lets the distance between two neighbouring runs drift: two
+ * rasters that meet at the edge of a zone have nothing to do with each other,
+ * and the runs either side of that edge end up anywhere between a few
+ * millimetres and a full spacing apart.
+ *
+ * The lane pitch is the room's width divided into equal parts, as many as it
+ * takes to stay at or under the asked spacing — a room 4.80 m wide at 150 mm
+ * gets 32 lanes at exactly 150 mm, one 4.75 m wide gets 32 at 148 mm. It is
+ * never wider than what was asked, which is the safe direction to be wrong in,
+ * and it is the same everywhere in the room.
+ *
+ * The count is made even. Every lane turns the pipe round, so an even number of
+ * them hands it back at the edge it set off from — the connection edge, where
+ * the return lane is waiting for it (see `corridor.ts`). An odd count would
+ * strand a room with nothing in it to go round.
+ */
+export type Raster = {
+  /** Distance between two neighbouring lanes, m — at or under the spacing. */
+  pitch: number
+  /** How many lanes the room is divided into. */
+  count: number
+  /** The `u` the first lane's column starts at. */
+  start: number
+}
 
-const snap = (value: number) => Math.round(value / SNAP) * SNAP
+/** How many lines a first sweep looks along, hunting for one with room on it. */
+const SEEDS = 64
 
-type Interval = [number, number]
-
-const sameIntervals = (a: Interval[], b: Interval[]) =>
-  a.length === b.length &&
-  a.every(([lo, hi], i) => {
-    const [lo2, hi2] = b[i] as Interval
-    return Math.abs(lo - lo2) <= SNAP && Math.abs(hi - hi2) <= SNAP
-  })
+/** How finely the edge of the room is then pinned down — well past a millimetre. */
+const BISECTIONS = 40
 
 /**
- * The stretches of `u` over which the free part of the room keeps one shape.
+ * How far the pipe may reach along `u`: from the first line of the room with
+ * room on it to the last.
  *
- * Along `u` the free part can only change where a vertex is, or a clearance
- * away from one — where an edge starts, or a capsule round a corner begins or
- * ends. Between two such places it is either the same all the way across (a
- * room square to the runs) or slides steadily (under a slanted wall). The
- * pieces between them that look the same at their middle are joined, and the
- * pieces with nothing free are dropped, so what is left starts and ends exactly
- * where the pipe may start and end.
+ * Not the bounding box pulled in by the margin, which is what it would be if
+ * the room were a rectangle and nothing else. A slab is drawn under its walls
+ * and the wall footprints are cut out of it, so the floor starts a wall
+ * thickness inside the box — and a raster measured off the box would waste its
+ * outermost lane on the wall and sit a hand's breadth off the room all the way
+ * across.
+ *
+ * Found by sweeping for a line with room on it and then closing in on either
+ * end of the stretch it lies in.
  */
-function spans(shape: Shape, clearance: number): Interval[] {
+function usableSpan(shape: Shape, clearance: number): [number, number] | null {
   const box = boundsOf(shape.outer)
-  const cuts = new Set<number>([box.u0, box.u1])
-  for (const ring of [shape.outer, ...shape.holes]) {
-    for (const p of ring) {
-      for (const u of [p.u - clearance, p.u, p.u + clearance]) {
-        if (u > box.u0 && u < box.u1) cuts.add(u)
-      }
-    }
-  }
-  const sorted = [...cuts].sort((a, b) => a - b)
+  const roomOn = (u: number) => freeIntervals(shape, u, clearance).length > 0
 
-  const out: Interval[] = []
-  let current: { from: number; to: number; free: Interval[] } | null = null
-  for (let i = 0; i + 1 < sorted.length; i++) {
-    const a = sorted[i] as number
-    const b = sorted[i + 1] as number
-    if (b - a <= EPS / 10) continue
-    const free = freeIntervals(shape, (a + b) / 2, clearance)
-    if (free.length === 0) {
-      if (current) out.push([current.from, current.to])
-      current = null
-      continue
-    }
-    if (current && Math.abs(current.to - a) <= EPS / 10 && sameIntervals(current.free, free)) {
-      current.to = b
-    } else {
-      if (current) out.push([current.from, current.to])
-      current = { from: a, to: b, free }
+  let seed: number | null = null
+  let widest = 0
+  for (let i = 0; i <= SEEDS; i++) {
+    const u = box.u0 + ((box.u1 - box.u0) * i) / SEEDS
+    const room = freeIntervals(shape, u, clearance).reduce((sum, [lo, hi]) => sum + hi - lo, 0)
+    if (room > widest) {
+      widest = room
+      seed = u
     }
   }
-  if (current) out.push([current.from, current.to])
-  return out
+  if (seed === null) return null
+
+  const edge = (towards: number): number => {
+    let inside = seed as number
+    let outside = towards
+    for (let i = 0; i < BISECTIONS; i++) {
+      const mid = (inside + outside) / 2
+      if (roomOn(mid)) inside = mid
+      else outside = mid
+    }
+    return inside
+  }
+
+  return [edge(box.u0), edge(box.u1)]
+}
+
+export function roomRaster(shape: Shape, spacing: number, clearance: number): Raster | null {
+  if (shape.outer.length < 3 || spacing <= EPS) return null
+
+  const span = usableSpan(shape, clearance)
+  if (!span) return null
+  const [start, end] = span
+  const width = end - start
+  if (width <= EPS) return null
+
+  const wanted = Math.max(1, Math.ceil(width / spacing - EPS))
+  const count = wanted > 1 && wanted % 2 === 1 ? wanted + 1 : wanted
+
+  return { pitch: width / count, count, start }
 }
 
 /**
  * The part of a room that may carry pipe, as the rectangles the wall planner
- * works in.
+ * works in: one column per lane of the room's raster (`roomRaster`), cut where
+ * the room, a shaft or a keep-out zone is in the way.
  *
- * The room — already turned so the runs go up, see `frame.ts` — is cut into
- * stretches where its free part keeps one shape (`spans`), and each stretch
- * into strips at most one spacing wide, the way `passPositions` spaces runs
- * across a wall field. Each strip keeps what `stripIntervals` says is clear
- * along its whole width, and neighbouring strips that agree on it are merged
- * into one rectangle. From here on a room is a wall face: `layPattern`, the
- * traverse and the return lane take it as it is.
+ * The room — already turned so the runs go up, see `frame.ts` — is swept lane
+ * by lane. A column keeps what `stripIntervals` says is clear along its whole
+ * width, so a column that only just clips the corner of a zone is held back to
+ * where the run may really go, and a column split by a zone comes back as two:
+ * the piece under it and the piece over it, each a column of its own. From here
+ * on a room is a wall face: `layPattern`, the traverse and the return lane take
+ * it as it is.
  *
- * For a room square to its runs — nearly every room, since the runs are lined
- * up with its walls — the result is exact. A slanted edge comes out as a
- * staircase, each step held back to where the whole strip is clear, so the pipe
- * keeps its margin there too and gives up a sliver of floor for it.
+ * The columns are never merged, and that is deliberate. A column is exactly one
+ * lane wide, so the one run it carries sits in its middle — on the raster,
+ * whatever the traverse does with it. A wider rectangle would have its runs
+ * spread over its own width again, which is the drift this is here to stop.
  */
 export function roomFields(shape: Shape, spacing: number, clearance: number): Rect[] {
-  if (shape.outer.length < 3 || spacing <= EPS) return []
+  const raster = roomRaster(shape, spacing, clearance)
+  if (!raster) return []
 
-  const done: Rect[] = []
-  let open = new Map<string, Rect>()
-  for (const [from, to] of spans(shape, clearance)) {
-    const width = to - from
-    if (width <= EPS) continue
-    const count = Math.max(1, Math.ceil(width / spacing - EPS))
-    const step = width / count
-
-    for (let k = 0; k < count; k++) {
-      const a = from + k * step
-      const b = k === count - 1 ? to : a + step
-      const next = new Map<string, Rect>()
-      for (const [lo, hi] of stripIntervals(shape, a, b, clearance)) {
-        const v0 = snap(lo)
-        const v1 = snap(hi)
-        const key = `${v0}:${v1}`
-        const running = open.get(key)
-        if (running && Math.abs(running.u1 - a) <= SNAP) {
-          running.u1 = b
-          next.set(key, running)
-          open.delete(key)
-        } else {
-          next.set(key, { u0: a, v0, u1: b, v1 })
-        }
-      }
-      done.push(...open.values())
-      open = next
-    }
+  const out: Rect[] = []
+  for (let lane = 0; lane < raster.count; lane++) {
+    const u0 = raster.start + lane * raster.pitch
+    const u1 = u0 + raster.pitch
+    for (const [v0, v1] of stripIntervals(shape, u0, u1, clearance)) out.push({ u0, v0, u1, v1 })
   }
-  done.push(...open.values())
 
-  return done.filter(isRealRect).sort((p, q) => p.u0 - q.u0 || p.v0 - q.v0)
+  return out.filter(isRealRect).sort((p, q) => p.u0 - q.u0 || p.v0 - q.v0)
 }

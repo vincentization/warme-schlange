@@ -3,14 +3,17 @@
 Ein Plugin für den [Pascal Editor](https://github.com/pascalorg/editor) zur Planung
 von **Wand- und Fußbodenheizungen mit Aluverbundrohr** (16 × 2 mm).
 
-Wand auswählen → Kreis anlegen. Das Plugin ermittelt die belegbare Fläche,
+In der Bibliothek „Heizkreis Wand" wählen, die Wandfläche anklicken — wie jedes
+andere Bauteil im Editor gesetzt wird. Das Plugin ermittelt die belegbare Fläche,
 verlegt Mäander oder Schnecke — senkrecht oder waagerecht, angeschlossen an einer
 wählbaren Ecke —, legt jede Wand als genau einen Heizkreis und rechnet Rohrbedarf und
-Heizleistung nach EN 1264.
+Heizleistung nach EN 1264. Die angeklickte Seite ist die belegte: welche Wand und
+welche Fläche der Kreis bekommt, steht damit im Klick und wird nicht erraten.
 
-Boden auswählen → Kreise anlegen. Der Raum wird in so viele Fußbodenkreise
-geteilt, dass keiner über seine Maximallänge kommt, und jeder als Mäander oder
-konzentrische Schnecke verlegt — siehe [Fußbodenheizung](#fußbodenheizung).
+„Heizkreis Boden" wählen, den Boden des Raums anklicken. Jeder Boden wird als genau
+ein Fußbodenkreis verlegt, als Mäander oder konzentrische Schnecke; die Kreislänge
+steht im Panel und wird über dem Maximum gewarnt — siehe
+[Fußbodenheizung](#fußbodenheizung).
 
 ## Aufbau
 
@@ -42,9 +45,8 @@ bleibt Übersetzung zwischen Szenengraph und Rechenkern.
 | `calc/geom/scan.ts` | Freie Strecken einer Senkrechten durch den Raum, mit Randabstand |
 | `calc/floor/frame.ts` | Raum in den Arbeitsrahmen drehen und spiegeln |
 | `calc/floor/fields.ts` | Raum → Rechtecke für die Wandmaschinerie |
-| `calc/floor/bands.ts` | Raum in flächengleiche Kreise teilen |
 | `calc/floor/spiral.ts` | Konzentrische, bifilare Schnecke |
-| `calc/floor/plan.ts` | Ein Fußbodenkreis, Warnungen, empfohlene Kreiszahl |
+| `calc/floor/plan.ts` | Der Kreis eines Raums, Warnungen |
 | `plugin/schema.ts` | Node-Schemata (Zod) |
 | `plugin/wall-adapter.ts` | Wall-Node + Öffnungen → `WallInput` |
 | `plugin/resolve.ts` | Ein Kreis-Node → geplanter Kreis |
@@ -65,13 +67,16 @@ bleibt Übersetzung zwischen Szenengraph und Rechenkern.
 | `plugin/keepout-system.tsx` | Sperrzonen: Altbestand überführen, in der Wand halten |
 | `plugin/manifold-system.tsx` | System des Verteilers: Bodenschrank und Anbindungen |
 | `plugin/connection-system.tsx` | Anbindungen anlegen, entfernen, nachziehen |
-| `plugin/panel.tsx` | Panel: Kreis anlegen, Tabelle, Projektsumme |
-| `plugin/library.tsx` | Objektbibliothek: Verteiler und Sperrzonen setzen |
+| `plugin/panel.tsx` | Panel: Bibliothek, Tabelle, Projektsumme |
+| `plugin/library.tsx` | Objektbibliothek: Kreise, Verteiler und Sperrzonen setzen |
+| `plugin/lay.ts` | Einen Kreis auf eine Wand bzw. einen Boden legen |
+| `plugin/circuit-tool.tsx` | Wandkreis setzen: Wandfläche anklicken |
 | `plugin/slab-adapter.ts` | Slab + Wände + Boden-Sperrzonen → `RoomInput` |
 | `plugin/floor-resolve.ts` | Ein Fußbodenkreis-Node → geplanter Kreis (gecacht) |
 | `plugin/floor-geometry.ts` | Fußbodenrohr und Boden-Sperrzone als 3D-Geometrie |
 | `plugin/floor-definition.ts` | Node-Definitionen Fußbodenkreis und Boden-Sperrzone |
 | `plugin/floor-keepout.ts` | Kantengriffe der Boden-Sperrzone |
+| `plugin/floor-circuit-tool.tsx` | Bodenkreis setzen: Boden anklicken |
 | `plugin/floor-keepout-tool.tsx` | Boden-Sperrzone setzen |
 | `plugin/floor-system.tsx` | Neuberechnung bei Raumänderung, Slab wiederfinden |
 
@@ -120,7 +125,7 @@ ein Rechteck an einer Wand ein halbes Jahr später noch lesbar ist.
 **`wandheizung:floorCircuit`** — ein Fußbodenkreis. **Kind der Ebene**, weil
 ein Slab im Host keine Kinder haben kann; den Slab nennt er über `slabId`, dazu
 einen Ankerpunkt im Raum, über den er einen neu erzeugten Slab wiederfindet.
-`stripIndex` von `stripCount` sagt, welchen Teil des Raums er belegt.
+Wie an der Wand gilt: ein Slab ist genau ein Kreis, über den ganzen Raum.
 
 **`wandheizung:floorKeepOut`** — eine Sperrzone auf dem Boden (Küchenzeile,
 Wanne, WC). Kind der Ebene, `position` in Ebenenkoordinaten, `rotation[1]`,
@@ -419,11 +424,38 @@ hinter den Küchenschränken legen.
 
 ## Bedienung im Panel
 
-Das Plugin-Panel legt Kreise an, zeigt die Tabelle und die Projektsumme — und
-hat ganz oben eine **Bibliothek** mit den Objekten, die es in eine Szene setzen
-kann: Verteiler, Sperrzone an der Wand und Sperrzone auf dem Boden. Ein Kachelraster, weil Objekte im Editor überall
+Das Plugin-Panel zeigt die Tabelle und die Projektsumme — und hat ganz oben eine
+**Bibliothek** mit den Objekten, die es in eine Szene setzen kann: Wandkreis,
+Bodenkreis, Verteiler, Sperrzone an der Wand und Sperrzone auf dem Boden. Ein Kachelraster, weil Objekte im Editor überall
 so gesetzt werden — Bild, Name, Ring um das armierte. Sie steht oben, weil das
 Setzen der erste Schritt ist und die Planung darunter folgt.
+
+### Kreise werden gesetzt, nicht angelegt
+
+Ein Heizkreis kommt aus derselben Geste wie alles andere: Kachel wählen,
+anklicken, wohin er soll. Früher stand im Panel ein Knopf **Kreis anlegen**, der
+auf die *Auswahl* wirkte — und damit zwei Dinge raten musste, die der Nutzer
+längst wusste: bei der Wand, welche ihrer beiden Flächen belegt wird
+(`facing.circuitFace` schätzte sie aus Raumlage und Kamerarichtung), und beim
+Boden, welcher Raum gemeint ist. Der Klick sagt beides: die angeklickte
+Wandfläche *ist* die Seite (`side`), der angeklickte Slab *ist* der Raum. Nur
+wenn kein Seitenklick vorliegt — Oberkante oder Stirnseite der Wand — entscheidet
+weiter `circuitFace`.
+
+Deshalb gibt es den Knopf nicht mehr. Wand- und Boden-Abschnitt zeigen, was auf
+der Auswahl liegt, und bieten **Entfernen** und **Zusammenfassen**; das Anlegen
+hat genau einen Ort, und der ist die Bibliothek.
+
+Eine Wand ist ein Kreis und ein Boden ist ein Kreis — der Klick auf etwas, das
+schon belegt ist, legt deshalb keinen zweiten an, sondern **wählt den
+vorhandenen aus**. Damit steht seine Einstellung im Inspektor, statt dass
+stillschweigend zwei Kreise übereinanderliegen.
+
+Die beiden Werkzeuge kommen ohne `wall-ride` aus: Verteiler und Sperrzone sitzen
+an einer Stelle der Wand und werden deshalb mit dem Zeiger dorthin geführt, ein
+Kreis dagegen ist die ganze Fläche. Zwischen Klick und Node gibt es nichts zu
+steuern — ein Klick, ein Kreis (`circuit-tool.tsx`, `floor-circuit-tool.tsx`,
+beide schreiben über `lay.ts`).
 
 Bearbeitet wird im Panel nichts davon. Montageart, Wandseite, Verschnitt, Maße
 und Grund einer Sperrzone sind Felder am Node — Inspektor und Floating-Menü
@@ -552,12 +584,24 @@ melden, entscheidet die Umschaltung `exposure` im Inspektor.
 
 ## Fußbodenheizung
 
-Einen Boden (Slab) in der Szene auswählen, im Panel **Kreise anlegen**. Das
-Plugin legt so viele Fußbodenkreise an, wie der Raum braucht, damit keiner über
-seine Maximallänge kommt, und teilt ihn dafür quer zu den Bahnen in
-**flächengleiche** Streifen — gleiche Fläche ist bei gleichem Abstand gleich viel
-Rohr. Nach einer Änderung von Verlegeart, Winkel oder Anschlussecke im Inspektor
-teilt **Neu aufteilen** den Raum mit diesen Einstellungen neu.
+In der Bibliothek **Heizkreis Boden** wählen und den Boden (Slab) anklicken. Ein Slab
+ist genau ein Fußbodenkreis über den ganzen Raum. Verlegeart, Winkel und
+Anschlussecke lassen sich danach jederzeit im Inspektor ändern.
+
+**Ein Kreis pro Boden.** Der Planer teilt nie von selbst auf, auch nicht, wenn
+die Kreislänge das Maximum überschreitet. Das Panel zeigt beim ausgewählten Boden
+die Kreislänge gegen das Maximum und warnt darüber, die Tabelle und die Hinweise
+führen `circuit-too-long`. Braucht ein Raum mehrere Kreise, teilt der Nutzer den
+Boden selbst in mehrere Slabs und legt auf jedem einen eigenen Kreis an — so liegt
+die Trennung dort, wo er sie haben will (Türschwelle, Möblierung, Zonen), und kein
+Wechsel von Winkel oder Anschlussecke ändert die Zahl der Kreise.
+
+**Altbestand.** Früher legte das Panel einen Node je Streifen an (`stripIndex` von
+`stripCount`). Solche Szenen tragen mehrere Kreise auf einem Slab. Verlegt,
+gezeichnet und gezählt wird nur der erste unter den Kindern der Ebene, jetzt über
+den ganzen Raum; die übrigen lösen sich zu nichts auf, und `summarizeProject`
+warnt mit `several-circuits-on-slab`. „Zusammenfassen" im Panel löscht die
+überzähligen und behält den ersten samt Einstellungen, Farbe und Anbindung.
 
 **Kein eigener Planer, sondern der der Wand.** Der Raum wird in einen
 Arbeitsrahmen gedreht, in dem die Bahnen nach oben laufen und die Anschlussecke
@@ -580,11 +624,17 @@ Wand richtet sich also nach den anderen drei. Unter einer schrägen Kante wird d
 Fläche treppenförmig angenähert, und das Rohr darf dort am oberen Rand schräg zur
 nächsten Bahn übergehen, solange die Verbindung im Raum bleibt.
 
-**Schnecke.** Auf einer rechteckigen Fläche wird eine echte konzentrische,
-bifilare Schnecke gelegt: Vorlauf nach innen über jeden zweiten Ring, Rücklauf
-über die übersprungenen Ringe nach außen, beide Enden nebeneinander in der
-Anschlussecke. Zerfällt die Fläche (L-Raum, Schacht, Sperrzone), wird ein
-Mäander verlegt und gewarnt.
+**Schnecke.** Auf einer rechteckigen Fläche wird eine echte bifilare Schnecke
+gelegt, wie sie von Hand verlegt wird: zwei ineinander gewickelte
+Rechteckspiralen im Abstand einer Teilung. Der Vorlauf läuft von der
+Anschlussecke nach innen über jede zweite Bahn, kehrt in der Mitte ein einziges
+Mal um und kommt als Rücklauf über die übersprungenen Bahnen wieder heraus —
+jede Bahn hat also eine wärmere und eine kühlere Nachbarin. Beide Enden kommen
+nebeneinander in der Anschlussecke heraus, eine Teilung auseinander. Die
+Versätze liegen in den Ecken; schräge Übergänge oder Kreuzungen gibt es nicht.
+Ein Streifen, auf den nur zwei Bahnen passen, wird zu der einzelnen Haarnadel,
+die er sein muss — längs, nicht quer. Zerfällt die Fläche (L-Raum, Schacht,
+Sperrzone), wird ein Mäander verlegt und gewarnt.
 
 **Anbindung.** Fußbodenkreise hängen am selben Verteiler, in derselben
 Reihenschaltung und auf denselben Spuren wie Wandkreise. Beide Rohrenden gehen
@@ -771,7 +821,7 @@ bun install
 bun dev           # http://localhost:3002
 ```
 
-Dann: Wand auswählen → Panel „Wandheizung" → **Kreis anlegen**.
+Dann: Panel „Wandheizung" → Bibliothek **Heizkreis Wand** → Wandfläche anklicken.
 
 #### Änderungen live nachziehen
 

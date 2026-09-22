@@ -325,8 +325,7 @@ export const FloorExposure = z.enum(['internal', 'external'])
 export type FloorExposure = z.infer<typeof FloorExposure>
 
 /**
- * The heating circuit of one room's floor — or one of several, when the room
- * needs more pipe than one circuit may have.
+ * The heating circuit of one room's floor.
  *
  * A child of the *level*, not of the slab it heats: a slab cannot have children
  * in the host, and the level is the frame the slab's polygon is drawn in, so
@@ -338,9 +337,9 @@ export type FloorExposure = z.infer<typeof FloorExposure>
  * host keeps its id when it can, a slab that comes back under a new id is found
  * by what now lies under the anchor — see `floor-system`.
  *
- * `stripIndex` of `stripCount` says which part of the room this node lays. A
- * room split into three circuits is three nodes; each lays its own third of the
- * same cut, so the parts always fit together.
+ * A slab is exactly one circuit, as a wall is. Nothing says which part of the
+ * room the node lays, because it always lays all of it; a room that needs more
+ * pipe than one circuit may have is split by the user into several slabs.
  */
 export const FloorCircuitNode = BaseNode.extend({
   id: objectId('floorcircuit'),
@@ -351,10 +350,6 @@ export const FloorCircuitNode = BaseNode.extend({
   slabId: z.string().default(''),
   /** A point in the room, level `[x, z]`, to find the slab again by. */
   anchor: z.tuple([z.number(), z.number()]).default([0, 0]),
-  /** Which part of the room this is, from the connection corner along. */
-  stripIndex: z.number().int().min(0).default(0),
-  /** How many circuits the room is split into. */
-  stripCount: z.number().int().min(1).default(1),
 
   // --- Layout --------------------------------------------------------------
   /** Clear distance from the room's walls and from holes and zones, m. */

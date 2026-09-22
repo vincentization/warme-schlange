@@ -76,9 +76,27 @@ function detourOver(fields: Rect[], u0: number, u1: number, base: number, spacin
  * connection corner itself blocked. The caller then lays a plain meander and
  * warns.
  */
-export function returnCorridor(fields: Rect[], spacing: number): Corridor | null {
+export function returnCorridor(
+  fields: Rect[],
+  spacing: number,
+  onRaster = false,
+): Corridor | null {
   const real = fields.filter(isRealRect)
   if (real.length === 0 || spacing <= EPS) return null
+
+  // Where the lane climbs a reveal it reserves a strip beside it, and a room
+  // laid on a raster wants that strip to be whole lanes: half a lane taken
+  // away would leave a sliver of a column behind, with a run of its own down
+  // the middle of it at no distance at all from its neighbour.
+  const edges = onRaster
+    ? [...new Set(real.flatMap((f) => [f.u0, f.u1]))].sort((a, b) => a - b)
+    : []
+  const outwards = (u: number, towards: number): number => {
+    if (edges.length === 0) return u
+    const fits = towards < u ? edges.filter((e) => e <= u + EPS) : edges.filter((e) => e >= u - EPS)
+    const pick = towards < u ? fits[fits.length - 1] : fits[0]
+    return pick ?? u
+  }
 
   const uMin = Math.min(...real.map((f) => f.u0))
   const uMax = Math.max(...real.map((f) => f.u1))
@@ -114,7 +132,7 @@ export function returnCorridor(fields: Rect[], spacing: number): Corridor | null
 
     // Up the near reveal, hugging the opening with a spacing of clearance to
     // the pattern behind it.
-    rects.push({ u0: u0 - spacing, v0: base, u1: u0, v1: lift + spacing })
+    rects.push({ u0: outwards(u0 - spacing, uMin), v0: base, u1: u0, v1: lift + spacing })
     centreline.push({ u: u0, v: lift })
 
     // Across the lintel.
@@ -122,7 +140,7 @@ export function returnCorridor(fields: Rect[], spacing: number): Corridor | null
     centreline.push({ u: u1, v: lift })
 
     if (u1 < uMax - EPS) {
-      rects.push({ u0: u1, v0: base, u1: u1 + spacing, v1: lift + spacing })
+      rects.push({ u0: u1, v0: base, u1: outwards(u1 + spacing, uMax), v1: lift + spacing })
       centreline.push({ u: u1, v: base })
       cursor = u1
     } else {

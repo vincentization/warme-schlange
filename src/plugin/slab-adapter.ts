@@ -141,17 +141,13 @@ function roomName(slab: SlabNode, siblings: AnyNode[], outline: Polygon): string
   return `Raum ${slabs.findIndex((node) => node.id === slab.id) + 1 || 1}`
 }
 
-/**
- * How a floor circuit is named in the table and the inspector: the room, and
- * which of its circuits this is when there are several.
- */
+/** How a floor circuit is named in the table and the inspector: after its room. */
 export function floorCircuitLabel(
-  node: Pick<FloorCircuitNode, 'parentId' | 'stripIndex' | 'stripCount'>,
+  node: Pick<FloorCircuitNode, 'parentId'>,
   slab: SlabNode,
   resolve: Resolve,
 ): string {
-  const name = roomName(slab, levelChildren(resolve, node.parentId), slabOutline(slab))
-  return node.stripCount > 1 ? `${name} ${node.stripIndex + 1}/${node.stripCount}` : name
+  return roomName(slab, levelChildren(resolve, node.parentId), slabOutline(slab))
 }
 
 /** Everything the pure planner needs about the room this circuit heats. */
@@ -195,8 +191,6 @@ export const toFloorLayoutParams = (node: FloorCircuitNode): FloorLayoutParams =
   connectionCorner: node.connectionCorner,
   maxCircuitLength: node.maxCircuitLength,
   connectionLength: node.connectionLength,
-  stripIndex: node.stripIndex,
-  stripCount: node.stripCount,
 })
 
 export const toFloorThermalParams = (node: FloorCircuitNode): ThermalParams => ({

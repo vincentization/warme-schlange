@@ -1,7 +1,7 @@
 import { EPS, freeRects, isRealRect, rectWidth } from './area'
 import { type Corridor, returnCorridor } from './corridor'
 import { passPositions, positionsForCount } from './meander'
-import { type LooseTop, type Run, traverseCells } from './traverse'
+import { type LooseJoin, type Run, traverseCells } from './traverse'
 import type { PipePattern, Polyline, Rect, Vec2, Warning } from './types'
 
 export type LaidPattern = {
@@ -12,9 +12,17 @@ export type LaidPattern = {
   /**
    * Fields the pipe could not reach without crossing an opening — the wall
    * beyond a keep-out zone that runs the full height, say. They get no pipe; the
-   * caller takes them out of the circuit's area and reports them.
+   * caller takes them out of the circuit's area and reports them, and lays the
+   * rest again without them.
    */
   leftover: Rect[]
+  /**
+   * What was given up to keep the raster: the rest of a lane a part run only
+   * laid some of, and a lane the way home could not sweep without doubling back.
+   * Unheated like `leftover`, but laying the room again without it would change
+   * nothing — the pipe was there and went past.
+   */
+  givenUp: Rect[]
   warnings: Warning[]
 }
 
@@ -73,28 +81,33 @@ function withEvenRunCount(entries: FieldRuns[]): FieldRuns[] {
 }
 
 /**
- * Walk a sequence of runs into a polyline.
- *
- * The pipe alternates: a run that started at the bottom ends at the top, so the
- * next one is picked up at the top. `traverse.ts` is what makes that hold across
- * a field boundary as well — it only ever hands the pipe on at an edge the next
- * field shares, so the join stays a bend on that edge instead of a diagonal.
+ * Walk a sequence of runs into a polyline. Each run says where it starts and
+ * where it ends — `traverse.ts` works that out, run by run, from the level the
+ * pipe came into the rectangle at.
  */
 function layRuns(order: Run[]): Polyline {
-  const points: Vec2[] = []
-  let atBottom = true
-
-  for (const { u, field } of order) {
-    const first = atBottom ? field.v0 : field.v1
-    const second = atBottom ? field.v1 : field.v0
-    points.push({ u, v: first }, { u, v: second })
-    atBottom = !atBottom
-  }
-
-  return points
+  return order.flatMap((run) => [
+    { u: run.u, v: run.from },
+    { u: run.u, v: run.to },
+  ])
 }
 
-const flatten = (entries: FieldRuns[]): Run[] =>
+/** One run of a spiral before it is known which way round it goes. */
+type Pass = { u: number; field: Rect }
+
+/**
+ * Turn an order of runs into runs proper: the pipe alternates, so a run that
+ * started at the bottom ends at the top and the next one is picked up there.
+ * Used where the order comes from the pattern rather than from the traverse.
+ */
+const alternating = (order: Pass[]): Run[] =>
+  order.map(({ u, field }, i) =>
+    i % 2 === 0
+      ? { u, field, from: field.v0, to: field.v1 }
+      : { u, field, from: field.v1, to: field.v0 },
+  )
+
+const flatten = (entries: FieldRuns[]): Pass[] =>
   entries.flatMap((entry) => entry.runs.map((u) => ({ u, field: entry.field })))
 
 /**
@@ -103,31 +116,90 @@ const flatten = (entries: FieldRuns[]): Run[] =>
  * at the connection corner, and every pair of neighbouring runs carries one of
  * each — which is what evens the surface temperature out across the field.
  */
-function bifilarOrder(runs: Run[]): Run[] {
-  const out: Run[] = []
-  const back: Run[] = []
+function bifilarOrder(runs: Pass[]): Pass[] {
+  const out: Pass[] = []
+  const back: Pass[] = []
   runs.forEach((run, i) => (i % 2 === 0 ? out : back).push(run))
   return [...out, ...back.reverse()]
 }
 
-/**
- * Sweep a field from the return lane: up and down across it, right to left,
- * starting and finishing at the lane.
- *
- * The field is the pattern field, which starts a spacing above the lane; the
- * sweep reaches down to the lane itself, because here the lane *is* the pipe —
- * there is no separate return pipe under it. An even run count brings it back
- * down at the far side, where the lane carries on.
- */
-function sweepFromLane(field: Rect, base: number, spacing: number): Vec2[] {
-  const runs = passPositions(field, spacing)
-  const even = runs.length % 2 === 0 ? runs : positionsForCount(field, runs.length + 1)
+/** One run of a sweep: where it sits and how far up it reaches. */
+type Sweep = { u: number; top: number }
 
-  return [...even].reverse().flatMap((u, i) =>
-    i % 2 === 0
-      ? [{ u, v: base }, { u, v: field.v1 }]
-      : [{ u, v: field.v1 }, { u, v: base }],
+/**
+ * Sweep a group of fields from the return lane: up and down across them, right
+ * to left, starting and finishing at the lane.
+ *
+ * The fields are pattern fields, which start a spacing above the lane; the
+ * sweep reaches down to the lane itself, because here the lane *is* the pipe —
+ * there is no separate return pipe under it. Each run goes up as far as its own
+ * field, so a group stepping down along the edge of a keep-out zone is followed
+ * rather than levelled off.
+ *
+ * An even number of runs is what brings the pipe back down at the far side,
+ * where the lane carries on. Where the count is odd, one more run is put in at
+ * a tighter pitch — or, with the raster fixed, the last lane of the group is
+ * given up instead and handed back as `skipped`, because a run put in there
+ * would sit half a spacing from its neighbour.
+ */
+function sweepGroup(
+  group: Rect[],
+  base: number,
+  spacing: number,
+  fixedPitch: boolean,
+): { points: Vec2[]; skipped: Rect[] } {
+  // Right to left: the way home.
+  const ordered = [...group].sort((a, b) => b.u0 - a.u0)
+  let runs: Sweep[] = ordered.flatMap((field) =>
+    passPositions(field, spacing)
+      .map((u) => ({ u, top: field.v1 }))
+      .reverse(),
   )
+  const skipped: Rect[] = []
+
+  if (runs.length % 2 === 1) {
+    const last = ordered[ordered.length - 1] as Rect
+    if (fixedPitch) {
+      runs = runs.slice(0, runs.length - passPositions(last, spacing).length)
+      skipped.push(last)
+    } else {
+      const bumped = positionsForCount(last, passPositions(last, spacing).length + 1)
+      runs = [
+        ...runs.slice(0, runs.length - passPositions(last, spacing).length),
+        ...bumped.map((u) => ({ u, top: last.v1 })).reverse(),
+      ]
+    }
+  }
+
+  const points = runs.flatMap(({ u, top }, i) =>
+    i % 2 === 0 ? [{ u, v: base }, { u, v: top }] : [{ u, v: top }, { u, v: base }],
+  )
+  return { points, skipped }
+}
+
+/**
+ * The fields of `pickUp` that lie under one stretch of lane, gathered into
+ * groups the sweep can take in one go: neighbours whose join at the top is a
+ * bend the pipe can make. Every group is ordered left to right, the groups
+ * themselves right to left — the order the way home passes them in.
+ */
+function sweepGroups(pickUp: Rect[], from: Vec2, to: Vec2, looseJoin: LooseJoin | null): Rect[][] {
+  const under = pickUp
+    .filter((field) => field.u0 >= to.u - EPS && field.u1 <= from.u + EPS)
+    .sort((a, b) => a.u0 - b.u0)
+
+  const groups: Rect[][] = []
+  for (const field of under) {
+    const group = groups[groups.length - 1]
+    const last = group?.[group.length - 1]
+    const joins =
+      last !== undefined &&
+      Math.abs(last.u1 - field.u0) <= EPS &&
+      (Math.abs(last.v1 - field.v1) <= EPS || (looseJoin?.(last, field, false) ?? false))
+    if (group && joins) group.push(field)
+    else groups.push([field])
+  }
+  return groups.reverse()
 }
 
 /**
@@ -161,7 +233,9 @@ function returnLeg(
   startU: number,
   spacing: number,
   pickUp: Rect[],
-): Polyline | null {
+  looseJoin: LooseJoin | null,
+  fixedPitch: boolean,
+): { polyline: Polyline; skipped: Rect[] } | null {
   const line = corridor.centreline
 
   // The last horizontal stretch of lane lying under the end of the meander —
@@ -199,30 +273,39 @@ function returnLeg(
     tail[tail.length - 1] = { u: startU, v: last.v }
   }
 
-  return withSweeps(tail, corridor.base, pickUp, spacing)
+  return withSweeps(tail, corridor.base, pickUp, spacing, looseJoin, fixedPitch)
 }
 
 /**
- * Splice a sweep into every stretch of the way home that passes under a field
- * to pick up. The tail runs right to left, so the fields are taken in that order
+ * Splice a sweep into every stretch of the way home that passes under fields to
+ * pick up. The tail runs right to left, so the groups are taken in that order
  * too; the lane between two of them is the bend that joins them.
  */
-function withSweeps(tail: Vec2[], base: number, pickUp: Rect[], spacing: number): Polyline {
-  if (pickUp.length === 0) return tail
+function withSweeps(
+  tail: Vec2[],
+  base: number,
+  pickUp: Rect[],
+  spacing: number,
+  looseJoin: LooseJoin | null,
+  fixedPitch: boolean,
+): { polyline: Polyline; skipped: Rect[] } {
+  if (pickUp.length === 0) return { polyline: tail, skipped: [] }
 
+  const skipped: Rect[] = []
   const out: Vec2[] = [tail[0] as Vec2]
   for (let i = 1; i < tail.length; i++) {
     const from = tail[i - 1] as Vec2
     const to = tail[i] as Vec2
     if (Math.abs(from.v - base) <= EPS && Math.abs(to.v - base) <= EPS) {
-      const under = pickUp
-        .filter((field) => field.u0 >= to.u - EPS && field.u1 <= from.u + EPS)
-        .sort((a, b) => b.u0 - a.u0)
-      for (const field of under) out.push(...sweepFromLane(field, base, spacing))
+      for (const group of sweepGroups(pickUp, from, to, looseJoin)) {
+        const swept = sweepGroup(group, base, spacing, fixedPitch)
+        out.push(...swept.points)
+        skipped.push(...swept.skipped)
+      }
     }
     out.push(to)
   }
-  return dedupe(out)
+  return { polyline: dedupe(out), skipped }
 }
 
 /** Drop points repeating the one before them — a zero-length step is no step. */
@@ -239,9 +322,10 @@ function dedupe(points: Vec2[]): Polyline {
 function laySpiral(fields: Rect[], spacing: number): LaidPattern {
   const entries = withEvenRunCount(fieldRuns(fields, spacing))
   return {
-    polyline: layRuns(bifilarOrder(flatten(entries))),
+    polyline: layRuns(alternating(bifilarOrder(flatten(entries)))),
     patternFields: entries.map((entry) => entry.field),
     leftover: [],
+    givenUp: [],
     warnings: [],
   }
 }
@@ -251,9 +335,10 @@ function layMeander(
   fields: Rect[],
   spacing: number,
   extra: Warning[],
-  looseTop: LooseTop | null,
+  looseJoin: LooseJoin | null,
+  fixedPitch: boolean,
 ): LaidPattern {
-  const corridor = returnCorridor(fields, spacing)
+  const corridor = returnCorridor(fields, spacing, fixedPitch)
   const patternFields = corridor
     ? fields.flatMap((field) => freeRects(field, corridor.rects))
     : fields
@@ -264,15 +349,17 @@ function layMeander(
         spacing,
         corridor.base + spacing,
         onStraightLane(corridor, spacing),
-        looseTop,
+        looseJoin,
+        fixedPitch,
       )
-    : traverseCells(patternFields, spacing, null, undefined, looseTop)
+    : traverseCells(patternFields, spacing, null, undefined, looseJoin, fixedPitch)
   const polyline = layRuns(walk.runs)
   // Until the way home is known to exist, nothing is picked up by it.
   const laid: LaidPattern = {
     polyline,
     patternFields,
     leftover: [...walk.leftover, ...walk.pickedUp],
+    givenUp: walk.givenUp,
     warnings: extra,
   }
 
@@ -282,9 +369,14 @@ function layMeander(
     return { ...laid, warnings: [...extra, ...(fields.length ? [RETURN_BLOCKED] : [])] }
   }
 
-  const tail = returnLeg(corridor, end, start.u, spacing, walk.pickedUp)
+  const tail = returnLeg(corridor, end, start.u, spacing, walk.pickedUp, looseJoin, fixedPitch)
   return tail
-    ? { ...laid, polyline: [...polyline, ...tail], leftover: walk.leftover }
+    ? {
+        ...laid,
+        polyline: [...polyline, ...tail.polyline],
+        leftover: walk.leftover,
+        givenUp: [...walk.givenUp, ...tail.skipped],
+      }
     : { ...laid, warnings: [...extra, RETURN_BLOCKED] }
 }
 
@@ -300,22 +392,27 @@ function layMeander(
  * one. Where an opening has split the circuit it is laid as a meander instead,
  * and says so.
  *
- * `looseTop` is handed to the traverse — see `traverseCells`. Only the floor
- * planner passes one.
+ * `looseJoin` and `fixedPitch` are handed to the traverse — see
+ * `traverseCells`. Only the floor planner passes them: its fields are the
+ * columns of the room's raster, one run each, and both the joins along a
+ * keep-out zone's edge and the raster itself come with that.
  */
 export function layPattern(
   fields: Rect[],
   spacing: number,
   pattern: PipePattern,
-  looseTop: LooseTop | null = null,
+  looseJoin: LooseJoin | null = null,
+  fixedPitch = false,
 ): LaidPattern {
   const real = fields.filter(isRealRect)
-  if (real.length === 0) return { polyline: [], patternFields: [], leftover: [], warnings: [] }
+  if (real.length === 0) {
+    return { polyline: [], patternFields: [], leftover: [], givenUp: [], warnings: [] }
+  }
 
   if (pattern === 'spiral') {
     if (real.length === 1) return laySpiral(real, spacing)
-    return layMeander(fields, spacing, [SPIRAL_SPLIT], looseTop)
+    return layMeander(fields, spacing, [SPIRAL_SPLIT], looseJoin, fixedPitch)
   }
 
-  return layMeander(fields, spacing, [], looseTop)
+  return layMeander(fields, spacing, [], looseJoin, fixedPitch)
 }

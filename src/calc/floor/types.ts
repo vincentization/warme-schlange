@@ -38,13 +38,9 @@ export type FloorLayoutParams = Omit<LayoutParams, 'runDirection'> & {
    */
   runAngle: number
   connectionCorner: ConnectionCorner
-  /** Which of `stripCount` circuits this is, from the connection corner along. */
-  stripIndex: number
-  /** How many circuits the room is split into. */
-  stripCount: number
 }
 
-/** One circuit of a room, laid out and evaluated. */
+/** The circuit of a room, laid out and evaluated. */
 export type FloorCircuit = Circuit & {
   /**
    * The way out of the room from both pipe ends, as a unit vector in plan: the
@@ -55,9 +51,9 @@ export type FloorCircuit = Circuit & {
 
 export type RoomPlan = {
   room: RoomInput
-  /** The part of the whole room that may carry pipe, m² — all circuits together. */
+  /** The part of the room that may carry pipe, m². */
   usableArea: number
-  /** The circuit asked for — exactly one, or none when its part is empty. */
+  /** The room's circuit — exactly one, or none when there is nothing to lay. */
   circuits: FloorCircuit[]
   pipeLength: number
   power: number

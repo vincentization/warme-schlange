@@ -74,10 +74,20 @@ export const circuitDefinition: CircuitDefinition = {
     deletable: true,
     duplicable: false,
     groupable: false,
+    // Only ever on a wall: it *is* that wall, laid as pipe. No `align` — the
+    // circuit is not seated on a face, it spans the whole wall, and its
+    // geometry is built in the wall's frame rather than placed against it.
+    hostable: { parents: ['wall'] },
+    /** Placed by pointing at a wall, not dropped as a finished instance. */
+    drawTool: true,
   },
 
   parametrics: circuitParametrics,
   geometry: (node, ctx: GeometryContext) => pipeGeometry(node, ctx),
+  // Pick the kind in the library, click the wall face — the same gesture the
+  // manifold and the keep-out zone are placed with. No move affordance: a
+  // circuit is its wall, and there is nowhere on that wall to move it to.
+  tool: () => import('./circuit-tool'),
   system: { module: () => import('./system'), priority: 5 },
 
   presentation: {

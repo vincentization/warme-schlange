@@ -4,10 +4,9 @@ import { DEFAULT_FLOOR_LAYOUT, DEFAULT_FLOOR_THERMAL } from '../defaults'
 import { type Polygon, pointInShape, rotatePoint, type Shape } from '../geom/polygon'
 import { polylineLength } from '../meander'
 import type { Polyline, Vec2 } from '../types'
-import { bandCuts, bandFields } from './bands'
 import { roomFields } from './fields'
 import { roomFrame } from './frame'
-import { MAX_STRIPS, planRoom, suggestStripCount } from './plan'
+import { planRoom } from './plan'
 import { concentricSpiral } from './spiral'
 import type { FloorLayoutParams, RoomInput } from './types'
 
@@ -184,12 +183,21 @@ describe('roomFrame', () => {
 })
 
 describe('roomFields', () => {
-  it('is the room pulled in by the margin, for a rectangle', () => {
+  it('is the room pulled in by the margin, cut into the lanes of its raster', () => {
     const r = SHAPES.rechteck as RoomInput
     const frame = roomFrame(r.outline, 0, 'bottom-left')
     const fields = roomFields(frame.shape(shapeOf(r)), 0.15, 0.1)
-    expect(fields).toHaveLength(1)
+
+    // 3.8 m of room across the runs at 150 mm: 26 lanes of 146 mm, an even
+    // number of them so the pipe comes back to the connection edge.
+    expect(fields).toHaveLength(26)
     expect(totalArea(fields)).toBeCloseTo(4.8 * 3.8)
+    for (const field of fields) {
+      expect(field.u1 - field.u0).toBeCloseTo(3.8 / 26)
+      expect(field.u1 - field.u0).toBeLessThanOrEqual(0.15 + EPS)
+      expect(field.v0).toBeCloseTo(0.1)
+      expect(field.v1).toBeCloseTo(4.9)
+    }
   })
 
   it('leaves the shaft and its margin out', () => {
@@ -201,27 +209,43 @@ describe('roomFields', () => {
   })
 })
 
-describe('bands', () => {
-  it('cuts at equal area', () => {
-    const fields = [
-      { u0: 0, v0: 0, u1: 2, v1: 4 },
-      { u0: 2, v0: 0, u1: 6, v1: 1 },
-    ]
-    const [cut] = bandCuts(fields, 2)
-    // 12 m² in all: the first 6 m² are 1.5 m into the tall part.
-    expect(cut).toBeCloseTo(1.5)
-    const total = [0, 1].reduce((s, i) => s + totalArea(bandFields(fields, 2, i)), 0)
-    expect(total).toBeCloseTo(12)
-  })
-})
+/** The pitch `concentricSpiral` settles on: an even number of lanes over the shorter side. */
+const spiralPitch = (w: number, h: number, spacing: number) => {
+  const short = Math.min(w, h)
+  return short / (2 * Math.max(1, Math.ceil(short / (2 * spacing) - EPS)))
+}
+
+/**
+ * Where the pipe crosses the line `u = at`, left to right, with how far along
+ * the circuit each crossing is — which says whether it is Vorlauf or Rücklauf.
+ */
+function crossings(polyline: Polyline, at: number): Array<{ v: number; along: number }> {
+  const out: Array<{ v: number; along: number }> = []
+  let along = 0
+  for (let i = 1; i < polyline.length; i++) {
+    const a = polyline[i - 1] as Vec2
+    const b = polyline[i] as Vec2
+    const length = Math.hypot(b.u - a.u, b.v - a.v)
+    const lo = Math.min(a.u, b.u)
+    const hi = Math.max(a.u, b.u)
+    if (at > lo + EPS && at < hi - EPS) {
+      const t = (at - a.u) / (b.u - a.u)
+      out.push({ v: a.v + (b.v - a.v) * t, along: along + length * t })
+    }
+    along += length
+  }
+  return out.sort((p, q) => p.v - q.v)
+}
 
 describe('concentricSpiral', () => {
   for (const [w, h] of [
     [0.3, 2],
+    [2, 0.3],
     [0.6, 0.6],
     [1.2, 3],
     [3, 1.35],
     [4, 4],
+    [4.7, 0.9],
     [3.7, 5.2],
   ] as const) {
     it(`lays ${w} × ${h} m without crossing itself`, () => {
@@ -235,15 +259,54 @@ describe('concentricSpiral', () => {
         expect(p.v).toBeGreaterThan(-EPS)
         expect(p.v).toBeLessThan(h + EPS)
       }
-      // Both ends at the corner, beside each other.
+      // Both ends at the corner, beside each other, one pitch apart.
       const first = spiral[0] as Vec2
       const last = spiral[spiral.length - 1] as Vec2
-      expect(Math.hypot(first.u - last.u, first.v - last.v)).toBeLessThanOrEqual(0.15 * Math.SQRT2 + EPS)
+      expect(Math.hypot(first.u - last.u, first.v - last.v)).toBeCloseTo(spiralPitch(w, h, 0.15))
       expect(Math.hypot(first.u, first.v)).toBeLessThan(0.35)
       // Pipe in the field is area over spacing, give or take the ends.
       expect(polylineLength(spiral)).toBeGreaterThan((w * h) / 0.15 - 2 * (w + h))
     })
   }
+
+  it('winds the Rücklauf between the turns of the Vorlauf', () => {
+    const spiral = concentricSpiral({ u0: 0, v0: 0, u1: 5, v1: 4 }, 0.15)
+    const pitch = spiralPitch(5, 4, 0.15)
+    const half = polylineLength(spiral) / 2
+    // A cut across the laid floor. It meets every lane once: 4 m of room at a
+    // shade under 150 mm is 28 of them.
+    const cuts = crossings(spiral, 2.5)
+    expect(cuts).toHaveLength(28)
+
+    // The ten lanes at either edge. Which leg a run belongs to is read off how
+    // far along the circuit it lies, which only tells them apart away from the
+    // turn in the middle — where the two are the same water anyway.
+    for (const band of [cuts.slice(0, 10), cuts.slice(-10)]) {
+      for (let i = 1; i < band.length; i++) {
+        const previous = band[i - 1] as { v: number; along: number }
+        const cut = band[i] as { v: number; along: number }
+        expect(cut.v - previous.v).toBeCloseTo(pitch)
+        // That is what bifilar means: no run has a neighbour of its own leg.
+        expect(cut.along < half).not.toBe(previous.along < half)
+      }
+    }
+  })
+
+  it('folds a strip only two lanes wide along its length', () => {
+    // 0.3 m over a 0.15 m spacing leaves room for one run out and one back.
+    const spiral = concentricSpiral({ u0: 0, v0: 0, u1: 3, v1: 0.3 }, 0.15)
+    const corners = [
+      { u: 0.075, v: 0.075 },
+      { u: 2.925, v: 0.075 },
+      { u: 2.925, v: 0.225 },
+      { u: 0.075, v: 0.225 },
+    ]
+    expect(spiral).toHaveLength(4)
+    corners.forEach((corner, i) => {
+      expect((spiral[i] as Vec2).u).toBeCloseTo(corner.u)
+      expect((spiral[i] as Vec2).v).toBeCloseTo(corner.v)
+    })
+  })
 })
 
 describe('planRoom', () => {
@@ -288,6 +351,37 @@ describe('planRoom', () => {
     expect(plan.circuits[0]?.area).toBeCloseTo(4.8 * 3.8)
   })
 
+  it('keeps every run a raster apart, whatever it has to go round', () => {
+    // A keep-out zone lying at an angle in the middle of the room: the columns
+    // beside it step up and down along its edge, and the pipe follows them.
+    const zone = turned(box(-0.6, -0.7, 0.6, 0.7), 0.45, { u: 3, v: 2.5 })
+    const params = layout()
+    const plan = planRoom(room(box(0, 0, 6, 5), { blocked: [zone] }), params, DEFAULT_FLOOR_THERMAL)
+    const circuit = plan.circuits[0]
+    expect(circuit).toBeDefined()
+
+    // The runs, as the layout sees them: `u` in the working frame.
+    const frame = roomFrame(box(0, 0, 6, 5), params.runAngle, params.connectionCorner)
+    const framed = (circuit?.polyline ?? []).map(frame.point)
+    const lanes = new Set<number>()
+    for (let i = 1; i < framed.length; i++) {
+      const a = framed[i - 1] as Vec2
+      const b = framed[i] as Vec2
+      if (Math.abs(a.u - b.u) < 1e-6 && Math.abs(a.v - b.v) > params.spacing) {
+        lanes.add(Number(a.u.toFixed(6)))
+      }
+    }
+    const sorted = [...lanes].sort((a, b) => a - b)
+    expect(sorted.length).toBeGreaterThan(20)
+    for (let i = 1; i < sorted.length; i++) {
+      // Not "no wider than", but exactly the raster: the zone changes what the
+      // runs do, never where they lie.
+      expect((sorted[i] as number) - (sorted[i - 1] as number)).toBeCloseTo(params.spacing, 6)
+    }
+    // And it is still a room that is heated, not one side of a zone.
+    expect(circuit?.area ?? 0).toBeGreaterThan(0.9 * plan.usableArea)
+  })
+
   it('brings both ends home in the rooms a lane fits along', () => {
     for (const name of ['rechteck', 'l', 'schacht', 'sperrzone', 'gedreht', 'schraeg']) {
       const plan = planRoom(SHAPES[name] as RoomInput, layout(), DEFAULT_FLOOR_THERMAL)
@@ -300,18 +394,13 @@ describe('planRoom', () => {
     expect(plan.circuits[0]?.warnings.map((w) => w.code)).toContain('spiral-not-possible')
   })
 
-  it('covers the whole room across its circuits', () => {
-    const r = SHAPES.l as RoomInput
-    const whole = planRoom(r, layout(), DEFAULT_FLOOR_THERMAL)
-    const parts = [0, 1, 2].map((i) =>
-      planRoom(r, layout({ stripCount: 3, stripIndex: i }), DEFAULT_FLOOR_THERMAL),
-    )
-    const area = parts.reduce((s, p) => s + (p.circuits[0]?.area ?? 0), 0)
-    expect(area).toBeGreaterThan(0.9 * whole.usableArea)
-    expect(area).toBeLessThanOrEqual(whole.usableArea + EPS)
-    // Near-equal pipe per circuit.
-    const lengths = parts.map((p) => p.pipeLength)
-    expect(Math.max(...lengths) / Math.min(...lengths)).toBeLessThan(1.35)
+  it('keeps a room too big for one circuit whole, and warns', () => {
+    const r = room(box(0, 0, 8, 6))
+    const plan = planRoom(r, layout({ maxCircuitLength: 100 }), DEFAULT_FLOOR_THERMAL)
+    expect(plan.circuits).toHaveLength(1)
+    expect(plan.pipeLength).toBeGreaterThan(100)
+    expect(plan.circuits[0]?.area).toBeCloseTo(plan.usableArea)
+    expect(plan.circuits[0]?.warnings.map((w) => w.code)).toContain('circuit-too-long')
   })
 
   it('points the way out towards the connection corner side', () => {
@@ -334,29 +423,5 @@ describe('planRoom', () => {
     const plan = planRoom(room(box(0, 0, 0.15, 3)), layout(), DEFAULT_FLOOR_THERMAL)
     expect(plan.circuits).toHaveLength(0)
     expect(plan.warnings.map((w) => w.code)).toContain('no-usable-area')
-  })
-})
-
-describe('suggestStripCount', () => {
-  it('splits a big room until every circuit fits', () => {
-    const r = room(box(0, 0, 8, 6))
-    const params = layout({ maxCircuitLength: 100 })
-    const count = suggestStripCount(r, params, DEFAULT_FLOOR_THERMAL)
-    expect(count).toBeGreaterThan(2)
-    expect(count).toBeLessThan(MAX_STRIPS)
-    for (let i = 0; i < count; i++) {
-      const plan = planRoom(r, { ...params, stripCount: count, stripIndex: i }, DEFAULT_FLOOR_THERMAL)
-      expect(plan.pipeLength).toBeLessThanOrEqual(100)
-    }
-    if (count > 1) {
-      const fewer = [...Array(count - 1).keys()].map((i) =>
-        planRoom(r, { ...params, stripCount: count - 1, stripIndex: i }, DEFAULT_FLOOR_THERMAL),
-      )
-      expect(fewer.some((p) => p.pipeLength > 100)).toBe(true)
-    }
-  })
-
-  it('keeps a small room in one', () => {
-    expect(suggestStripCount(room(box(0, 0, 3, 3)), layout({ maxCircuitLength: 100 }), DEFAULT_FLOOR_THERMAL)).toBe(1)
   })
 })

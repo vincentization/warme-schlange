@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { traverseCells } from './traverse'
+import { type LooseJoin, traverseCells } from './traverse'
 import type { Rect } from './types'
 
 const R = (u0: number, v0: number, u1: number, v1: number): Rect => ({ u0, v0, u1, v1 })
@@ -119,12 +119,72 @@ describe('traverseCells', () => {
     expect(traverseCells([face, lintel], 0.15, null).covered).toEqual([face, lintel])
   })
 
+  test('a keep-out zone in the middle does not cost the face behind it', () => {
+    // What `floor/fields` makes of a zone lying at an angle in the middle of a
+    // room: a staircase of narrow strips under it and another over it, between
+    // two full-height columns. The strips under it all sit on the lane, so
+    // their tops step along the zone's edge and the pipe may either carry on
+    // across the bottom or follow that edge — two ways on out of every single
+    // strip. Trying every walk means trying two dozen forks, which is past
+    // anything a search can enumerate: it would lay the pipe down one side of
+    // the zone and leave the floor behind it cold.
+    const top = 3
+    const left = R(0, 0.15, 0.4, top)
+    const under: Rect[] = []
+    const over: Rect[] = []
+    for (let i = 0; i < 24; i++) {
+      const u0 = 0.4 + i * 0.1
+      const edge = Math.abs(12 - i) * 0.05
+      under.push(R(u0, 0.15, u0 + 0.1, 1 + edge))
+      over.push(R(u0, 2 - edge, u0 + 0.1, top))
+    }
+    const right = R(2.8, 0.15, 3.2, top)
+    // The join along the zone's edge, as `floor/plan` allows it: a step from
+    // one strip to the next, never a dive across the room.
+    const alongTheEdge: LooseJoin = (from, to, atBottom) =>
+      !atBottom && Math.abs(from.v1 - to.v1) < 0.3
+
+    const walk = traverseCells(
+      [left, ...under, ...over, right],
+      0.15,
+      0.15,
+      (rect) => under.includes(rect),
+      alongTheEdge,
+    )
+
+    // Over the zone on the way out, under it on the way home: the whole room.
+    expect(walk.covered).toEqual([left, ...over, right])
+    expect(walk.pickedUp).toEqual(under)
+    expect(walk.leftover).toEqual([])
+    expect(walk.endsOnLane).toBe(true)
+  })
+
+  test('a lane the pipe comes in partway up is laid as far as it goes', () => {
+    // The step between the short leg of an L-shaped room and its long one. The
+    // pipe comes out of the short lane at the top, which is halfway up the long
+    // one, and turns there: it lays the long lane from that level upwards and
+    // leaves the piece below it. Moving the lane to meet the pipe instead would
+    // put it at half a spacing from its neighbour.
+    const short = R(0, 0, 0.15, 1)
+    const tall = R(0.15, 0, 0.3, 3)
+    const walk = traverseCells([short, tall], 0.15, null, undefined, null, true)
+
+    expect(walk.runs.map((run) => ({ from: run.from, to: run.to }))).toEqual([
+      { from: 0, to: 1 },
+      { from: 1, to: 3 },
+    ])
+    expect(walk.covered).toEqual([short, { u0: 0.15, v0: 1, u1: 0.3, v1: 3 }])
+    expect(walk.givenUp).toEqual([{ u0: 0.15, v0: 0, u1: 0.3, v1: 1 }])
+    expect(walk.leftover).toEqual([])
+  })
+
   test('nothing to walk over is not an error', () => {
     expect(traverseCells([], 0.15, null)).toEqual({
       runs: [],
       covered: [],
       pickedUp: [],
       leftover: [],
+      givenUp: [],
       endsOnLane: false,
     })
     expect(traverseCells([R(1, 0, 1, 2)], 0.15, null).runs).toEqual([])

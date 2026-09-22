@@ -168,6 +168,7 @@ export type WarningCode =
   | 'spiral-not-possible'
   | 'unheated-face'
   | 'several-circuits-on-wall'
+  | 'several-circuits-on-slab'
   | 'feed-missing'
   | 'feed-cycle'
   | 'feed-conflict'

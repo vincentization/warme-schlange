@@ -4,7 +4,13 @@ import type { AnyNode, AnyNodeId } from '@pascal-app/core'
 import { PanelSection, useEditor } from '@pascal-app/editor'
 import type { ReactNode } from 'react'
 import { findManifold } from './project'
-import { FLOOR_KEEPOUT_KIND, KEEPOUT_KIND, MANIFOLD_KIND } from './schema'
+import {
+  CIRCUIT_KIND,
+  FLOOR_CIRCUIT_KIND,
+  FLOOR_KEEPOUT_KIND,
+  KEEPOUT_KIND,
+  MANIFOLD_KIND,
+} from './schema'
 
 /**
  * The library: the objects this plugin can put into a scene.
@@ -31,6 +37,58 @@ type LibraryEntry = {
   icon: ReactNode
   /** Why it cannot be placed right now, if it cannot. */
   blocked: (nodes: Record<AnyNodeId, AnyNode>) => string | null
+}
+
+/**
+ * The wall circuit: a meander on a piece of wall, with the two ends leaving at
+ * the connection corner — the shape the tool actually lays.
+ */
+function CircuitIcon() {
+  return (
+    <svg
+      aria-hidden
+      className="h-full w-full"
+      fill="none"
+      stroke="currentColor"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      strokeWidth={1.4}
+      viewBox="0 0 48 48"
+    >
+      <title>Heizkreis Wand</title>
+      {/* The wall the circuit lies on. */}
+      <rect height="30" rx="1.5" opacity="0.35" width="36" x="6" y="9" />
+      {/* The meander: up, over, down, over — and out at the bottom left. */}
+      <path d="M12 35V15h6v20h6V15h6v20h6V15" />
+      <path d="M12 35v4M42 15v-4" opacity="0.55" />
+    </svg>
+  )
+}
+
+/**
+ * The floor circuit: a spiral on a floor seen in perspective — the same floor
+ * the keep-out tile draws, so the pair reads as one place.
+ */
+function FloorCircuitIcon() {
+  return (
+    <svg
+      aria-hidden
+      className="h-full w-full"
+      fill="none"
+      stroke="currentColor"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      strokeWidth={1.4}
+      viewBox="0 0 48 48"
+    >
+      <title>Heizkreis Boden</title>
+      {/* The floor, in perspective. */}
+      <path d="M4 38l8-24h24l8 24z" opacity="0.35" />
+      {/* Concentric runs, narrowing towards the back the way the floor does. */}
+      <path d="M10 35h28M14 29h20M18 23h12" />
+      <path d="M38 35l-2-6M34 29l-2-6M10 35l1.5-4.5" opacity="0.8" />
+    </svg>
+  )
 }
 
 /**
@@ -111,6 +169,22 @@ function FloorKeepOutIcon() {
 }
 
 const LIBRARY: LibraryEntry[] = [
+  {
+    kind: CIRCUIT_KIND,
+    label: 'Heizkreis Wand',
+    hint: 'Die Wandfläche anklicken, die geheizt werden soll.',
+    armedHint: 'Auf eine Wandfläche klicken. Die angeklickte Seite wird belegt. Esc bricht ab.',
+    icon: <CircuitIcon />,
+    blocked: () => null,
+  },
+  {
+    kind: FLOOR_CIRCUIT_KIND,
+    label: 'Heizkreis Boden',
+    hint: 'Den Boden des Raums anklicken, der geheizt werden soll.',
+    armedHint: 'Auf den Boden eines Raums klicken. Esc bricht ab.',
+    icon: <FloorCircuitIcon />,
+    blocked: () => null,
+  },
   {
     kind: MANIFOLD_KIND,
     label: 'Heizkreisverteiler',

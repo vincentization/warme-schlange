@@ -140,11 +140,6 @@ export const circuitParametrics: ParametricDescriptor<HeatingCircuitNode> = {
 /**
  * The floor circuit's inspector — the wall circuit's, with the angle in place
  * of the run direction and the screed in place of the plaster.
- *
- * The part of the room a circuit covers (`stripIndex` of `stripCount`) is not
- * here: it is set by the panel's „Neu aufteilen", which lays all parts of a
- * room at once. Changing one part's count by hand would leave the others cut
- * differently and the room covered twice or not at all.
  */
 export const floorCircuitParametrics: ParametricDescriptor<FloorCircuitNode> = {
   groups: [

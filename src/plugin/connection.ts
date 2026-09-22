@@ -686,8 +686,6 @@ export function connectionSignature(
           floor.runAngle,
           floor.connectionCorner,
           floor.edgeMargin,
-          floor.stripIndex,
-          floor.stripCount,
           floor.pipeOuterDiameter,
         ].join(';')
       }

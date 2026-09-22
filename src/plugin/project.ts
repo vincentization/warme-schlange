@@ -3,8 +3,9 @@ import { DEFAULT_PROJECT, planProject } from '../calc'
 import type { Circuit, ProjectPlan, RoomPlan, Warning } from '../calc'
 import { resolveConnection } from './connection'
 import { feedCircuits, resolveFeeds } from './feed'
-import { resolveFloorCircuit } from './floor-resolve'
+import { floorCircuitsOnSlab, resolveFloorCircuit } from './floor-resolve'
 import { resolveCircuit } from './resolve'
+import { levelChildren } from './slab-adapter'
 import {
   CIRCUIT_KIND,
   CONNECTION_KIND,
@@ -35,6 +36,22 @@ const severalCircuits = (wallName: string, nodes: number): Warning[] =>
         },
       ]
 
+/**
+ * More than one circuit node on a slab — as `severalCircuits`, for plans from
+ * when a room was split into a node per part.
+ */
+const severalFloorCircuits = (roomName: string, nodes: number): Warning[] =>
+  nodes <= 1
+    ? []
+    : [
+        {
+          code: 'several-circuits-on-slab',
+          message:
+            `${roomName}: ${nodes} Fußbodenkreise angelegt, verlegt wird einer je Boden — ` +
+            'im Panel „Zusammenfassen" drücken, oder den Boden in mehrere Slabs teilen.',
+        },
+      ]
+
 /** One row of the panel's table. */
 export type CircuitRow = {
   nodeId: string
@@ -42,7 +59,7 @@ export type CircuitRow = {
   kind: 'wall' | 'floor'
   /** The wall, or the slab, the circuit heats. */
   hostId: string
-  /** The wall's name, or the room's — with its part, when it has several circuits. */
+  /** The wall's name, or the room's. */
   hostName: string
   color: string
   area: number
@@ -189,13 +206,18 @@ export function summarizeProject(nodes: Record<AnyNodeId, AnyNode>): ProjectSumm
     })
   }
 
-  // Floor circuits: one row each, and one room plan each for the roll-up. A
-  // room split into several circuits contributes each part once.
+  // Floor circuits: one per slab, one row and one room plan each. A second
+  // node on a slab is never laid — see `resolveFloorCircuit`.
   const roomPlans: RoomPlan[] = []
   for (const node of findFloorCircuits(nodes)) {
     const resolved = resolveFloorCircuit(node, resolve)
     if (!resolved) continue
     const { circuit, room, roomWarnings } = resolved
+    const nodesOnSlab = floorCircuitsOnSlab(
+      resolved.slab,
+      levelChildren(resolve, node.parentId),
+      resolve,
+    ).length
     const label = labels.get(node.id) ?? room.name
     rows.push({
       nodeId: node.id,
@@ -218,7 +240,7 @@ export function summarizeProject(nodes: Record<AnyNodeId, AnyNode>): ProjectSumm
       circuits: [circuit],
       pipeLength: circuit.pipeLength,
       power: circuit.power,
-      warnings: roomWarnings,
+      warnings: [...roomWarnings, ...severalFloorCircuits(room.name, nodesOnSlab)],
     })
   }
 

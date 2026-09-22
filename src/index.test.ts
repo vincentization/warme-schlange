@@ -33,6 +33,21 @@ describe('Wandheizung plugin manifest', () => {
     expect(floor.geometryKey).toBeUndefined()
   })
 
+  test('everything the library arms is placed by pointing at it', () => {
+    // The library arms a kind by its own name (`setTool(kind)`), so a kind it
+    // offers without a `tool` module arms nothing and the next click is lost.
+    // `drawTool` is the same statement to the host: this kind is drawn, not
+    // dropped. The connection pipes are derived and belong in neither.
+    const placed = ['heatingCircuit', 'manifold', 'keepOut', 'floorCircuit', 'floorKeepOut']
+    for (const name of placed) {
+      const definition = wandheizungPlugin.nodes?.find(
+        (node) => node.kind === `wandheizung:${name}`,
+      ) as Record<string, unknown> | undefined
+      expect(definition?.tool, name).toBeTypeOf('function')
+      expect((definition?.capabilities as { drawTool?: boolean })?.drawTool, name).toBe(true)
+    }
+  })
+
   test('a connection rebuilds from two other nodes, so it must not cache either', () => {
     // Same reason as the circuit, twice over: the route hangs off the circuit
     // *and* the manifold, neither of which is this node.

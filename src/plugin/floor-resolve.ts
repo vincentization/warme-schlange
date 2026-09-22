@@ -1,6 +1,6 @@
 import type { AnyNode, AnyNodeId, SlabNode } from '@pascal-app/core'
 import { type FloorCircuit, planRoom, type RoomInput, type Warning } from '../calc'
-import type { FloorCircuitNode } from './schema'
+import { FLOOR_CIRCUIT_KIND, type FloorCircuitNode } from './schema'
 import {
   findSlab,
   levelChildren,
@@ -19,7 +19,7 @@ export type ResolvedFloorCircuit = {
   elevation: number
   /** Warnings about the room as a whole — spacing, unheated parts. */
   roomWarnings: Warning[]
-  /** The room's whole usable area, m², over all its circuits. */
+  /** The room's usable area, m². */
   usableArea: number
 }
 
@@ -31,8 +31,6 @@ const cache = new Map<string, ResolvedFloorCircuit | null>()
 /** The node's fields that change the pipe — its colour and name do not. */
 const layoutKey = (node: FloorCircuitNode): string =>
   JSON.stringify([
-    node.stripIndex,
-    node.stripCount,
     node.edgeMargin,
     node.spacing,
     node.pattern,
@@ -55,12 +53,33 @@ const layoutKey = (node: FloorCircuitNode): string =>
   ])
 
 /**
+ * The floor circuits on the level that heat `slab`, in the level's child order
+ * — the first of them is the one that is laid.
+ */
+export function floorCircuitsOnSlab(
+  slab: SlabNode,
+  siblings: AnyNode[],
+  resolve: (id: AnyNodeId) => AnyNode | undefined,
+): FloorCircuitNode[] {
+  return siblings
+    .filter((child) => (child.type as string) === FLOOR_CIRCUIT_KIND)
+    .map((child) => child as unknown as FloorCircuitNode)
+    .filter((circuit) => findSlab(circuit, resolve)?.id === slab.id)
+}
+
+/**
  * Lay out one floor circuit node against its slab — the floor's `resolveCircuit`.
  *
  * Nothing about the pipe is stored, only how it is to be laid; the route is
- * worked out from the slab, the walls and the floor zones every time. `null`
- * when the node is not on a level, its slab cannot be found, or its part of the
- * room is empty.
+ * worked out from the slab, the walls and the floor zones every time.
+ *
+ * A slab is one circuit, laid over the whole room and never split, however
+ * long it gets. Plans from before that rule can carry several nodes on one
+ * slab, one per part; only the first is laid, over the whole room, and the
+ * others resolve to nothing so no pipe lies twice — the project summary says so.
+ *
+ * `null` when the node is not on a level, its slab cannot be found, the room
+ * has nothing to lay, or another circuit already heats this slab.
  */
 export function resolveFloorCircuit(
   node: FloorCircuitNode,
@@ -70,6 +89,8 @@ export function resolveFloorCircuit(
   if (!slab || slab.polygon.length < 3) return null
 
   const siblings = levelChildren(resolve, node.parentId)
+  const first = floorCircuitsOnSlab(slab, siblings, resolve)[0]
+  if (first && first.id !== node.id) return null
   // The geometry, the connection pipes and the panel all ask for the same
   // circuit on every change, and laying a room is the expensive part.
   const key = `${layoutKey(node)}@${slabSignature(slab, siblings)}`

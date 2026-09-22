@@ -16,7 +16,6 @@ import {
   planProject,
   planRoom,
   planWall,
-  suggestStripCount,
 } from '../src/calc'
 import type { RoomInput, RoomPlan, WallInput } from '../src/calc'
 
@@ -90,13 +89,10 @@ const raeume: RoomInput[] = [
 ]
 
 const bodenLayout = { ...DEFAULT_FLOOR_LAYOUT, connectionLength: 4 }
-const bodenPlaene: RoomPlan[] = raeume.flatMap((raum) => {
+// Ein Raum ist ein Kreis — ein zu langer wird nur gewarnt, nicht geteilt.
+const bodenPlaene: RoomPlan[] = raeume.map((raum) => {
   const muster = raum.id === 'slab_bad' ? ('spiral' as const) : ('meander' as const)
-  const params = { ...bodenLayout, pattern: muster }
-  const anzahl = suggestStripCount(raum, params, DEFAULT_FLOOR_THERMAL)
-  return Array.from({ length: anzahl }, (_, i) =>
-    planRoom(raum, { ...params, stripCount: anzahl, stripIndex: i }, DEFAULT_FLOOR_THERMAL),
-  )
+  return planRoom(raum, { ...bodenLayout, pattern: muster }, DEFAULT_FLOOR_THERMAL)
 })
 
 const projekt = planProject(plaene, DEFAULT_PROJECT, bodenPlaene)
@@ -118,7 +114,7 @@ for (const plan of plaene) {
 for (const plan of bodenPlaene) {
   for (const kreis of plan.circuits) {
     console.log(
-      `\n${plan.room.name}, Kreis ${kreis.id.split('#')[1]}  —  ` +
+      `\n${plan.room.name}  —  ` +
         `${kreis.area.toFixed(2)} m², ${kreis.pipeLength.toFixed(1)} m Rohr, ` +
         `${Math.round(kreis.power)} W (${kreis.heat.specificOutput.toFixed(0)} W/m², ` +
         `Boden ${kreis.heat.surfaceTemp.toFixed(1)} °C)`,
