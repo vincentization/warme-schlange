@@ -2,6 +2,7 @@ import type { AnyNode, AnyNodeId, WallNode } from '@pascal-app/core'
 import { DEFAULT_PROJECT, planProject } from '../calc'
 import type { Circuit, ProjectPlan, Warning } from '../calc'
 import { resolveConnection } from './connection'
+import { feedCircuits, resolveFeeds } from './feed'
 import { resolveCircuit } from './resolve'
 import {
   CIRCUIT_KIND,
@@ -42,8 +43,10 @@ export type CircuitRow = {
   power: number
   specificOutput: number
   surfaceTemp: number
-  /** Vorlauf plus Rücklauf to the manifold, m. Zero without a manifold. */
+  /** Its connection runs — Vorlauf in, and Rücklauf out at the end of a series — m. */
   connectionLength: number
+  /** The wall of the circuit feeding this one in a series; `null` off the manifold. */
+  fedBy: string | null
   warnings: Warning[]
 }
 
@@ -54,6 +57,8 @@ export type ProjectSummary = {
   manifold: ManifoldNode | null
   /** Every connection run in the project, m. */
   connectionLength: number
+  /** How circuits are fed and connections laid, where that needs saying. */
+  feedWarnings: Warning[]
   /** Laid pipe plus connections plus the waste allowance, m — what to order. */
   totalPipeLength: number
 }
@@ -63,7 +68,10 @@ const childrenOf = (nodes: Record<AnyNodeId, AnyNode>) => (wall: WallNode) =>
     .map((id) => nodes[id as AnyNodeId])
     .filter((child): child is AnyNode => child !== undefined)
 
-/** The single manifold node, if the project has one. */
+/**
+ * The manifold node, if the project has one. One per project: every chain of
+ * circuits starts and ends there.
+ */
 export function findManifold(nodes: Record<AnyNodeId, AnyNode>): ManifoldNode | null {
   for (const node of Object.values(nodes)) {
     if ((node.type as string) === MANIFOLD_KIND) return node as unknown as ManifoldNode
@@ -97,12 +105,30 @@ export function summarizeProject(nodes: Record<AnyNodeId, AnyNode>): ProjectSumm
   const children = childrenOf(nodes)
   const circuitNodes = findCircuits(nodes)
 
+  const feeds = feedCircuits(nodes)
+  const labels = new Map(feeds.map((feed) => [feed.id, feed.label]))
+  const topology = resolveFeeds(
+    feeds,
+    Object.values(nodes)
+      .filter((node) => (node.type as string) === MANIFOLD_KIND)
+      .map((node) => node.id as string),
+  )
+  const feedWarnings: Warning[] = [...topology.warnings]
+
   // Routed length per circuit, taken from the connection pipes themselves so
   // the table and the drawing can never disagree.
   const connectionByCircuit = new Map<string, number>()
   for (const connection of findConnections(nodes)) {
     const routed = resolveConnection(connection, resolve, children)
-    if (routed) connectionByCircuit.set(connection.circuitId, routed.length)
+    if (!routed) continue
+    connectionByCircuit.set(connection.circuitId, routed.length)
+    if (routed.offWalls) {
+      const label = labels.get(connection.circuitId) ?? connection.circuitId
+      feedWarnings.push({
+        code: 'connection-off-walls',
+        message: `${label}: kein Weg an den Wänden entlang zum Anschluss — Anbindung gerade gezogen.`,
+      })
+    }
   }
 
   const rows: CircuitRow[] = []
@@ -129,6 +155,11 @@ export function summarizeProject(nodes: Record<AnyNodeId, AnyNode>): ProjectSumm
       specificOutput: circuit.heat.specificOutput,
       surfaceTemp: circuit.heat.surfaceTemp,
       connectionLength: connectionByCircuit.get(node.id) ?? 0,
+      fedBy: (() => {
+        const chain = topology.chains.get(node.id) ?? []
+        const before = chain[chain.length - 2]
+        return before === undefined ? null : (labels.get(before) ?? before)
+      })(),
       warnings: circuit.warnings,
     })
 
@@ -176,6 +207,7 @@ export function summarizeProject(nodes: Record<AnyNodeId, AnyNode>): ProjectSumm
     wasteFactor,
     manifold,
     connectionLength,
+    feedWarnings,
     totalPipeLength: (plan.pipeLength + connectionLength) * (1 + wasteFactor),
   }
 }
@@ -189,5 +221,6 @@ export function projectWarnings(summary: ProjectSummary): Warning[] {
   for (const row of summary.rows) {
     for (const warning of row.warnings) seen.set(warning.message, warning)
   }
+  for (const warning of summary.feedWarnings) seen.set(warning.message, warning)
   return [...seen.values()]
 }

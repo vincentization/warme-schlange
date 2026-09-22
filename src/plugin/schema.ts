@@ -161,6 +161,14 @@ export const HeatingCircuitNode = BaseNode.extend({
   connectionCorner: ConnectionCorner.default(DEFAULT_LAYOUT.connectionCorner),
   /** Maximum pipe length per circuit, m. */
   maxCircuitLength: z.number().positive().default(DEFAULT_LAYOUT.maxCircuitLength),
+  /**
+   * Where this circuit takes its Vorlauf from: another circuit's id to lay the
+   * two in series (manifold → that circuit → this one → back to the manifold),
+   * or empty for straight off the manifold. Read through `resolveFeeds`, which
+   * falls back to the manifold whenever the choice cannot be laid — a cycle, a
+   * circuit that already feeds another, a circuit that is gone.
+   */
+  feedFrom: z.string().default(''),
   /** One-way run to the manifold, m. Counts twice (flow + return). */
   connectionLength: z.number().min(0).default(DEFAULT_LAYOUT.connectionLength),
   /** Which face of the wall the pipe sits on. */
@@ -202,6 +210,17 @@ export const ManifoldMount = z.enum(MANIFOLD_MOUNTS)
 export type ManifoldMount = z.infer<typeof ManifoldMount>
 
 /**
+ * How connection pipes are laid: along the walls at skirting height, or
+ * straight from end to end — the quick estimate.
+ */
+export const ConnectionRouting = z.enum(['walls', 'direct'])
+export type ConnectionRouting = z.infer<typeof ConnectionRouting>
+export const CONNECTION_ROUTINGS = ConnectionRouting.options
+
+/** Height of the lowest connection pipe above the floor, m. */
+export const DEFAULT_SKIRTING_HEIGHT = 0.05
+
+/**
  * The heating manifold (Heizkreisverteiler) — one per project.
  *
  * A child of the wall it hangs on, the way the host hosts anything on a wall:
@@ -235,19 +254,31 @@ export const ManifoldNode = BaseNode.extend({
    * API v1 gives a plugin nowhere else to persist project-wide settings.
    */
   wasteFactor: z.number().min(0).max(1).default(DEFAULT_PROJECT.wasteFactor),
+  /** How every connection pipe in the project is laid. */
+  routing: ConnectionRouting.default('walls'),
+  /**
+   * Centreline height of the lowest connection pipe along the walls, m. Pipes
+   * sharing a stretch of wall stack upwards from here, one pipe apart.
+   */
+  skirtingHeight: z.number().min(0).max(1).default(DEFAULT_SKIRTING_HEIGHT),
 })
 
 export type ManifoldNode = z.infer<typeof ManifoldNode>
 
 /**
- * A connection pipe (Verbindungsrohr): the Vorlauf and Rücklauf run that ties
- * one heating circuit to the manifold.
+ * A connection pipe (Verbindungsrohr): how one heating circuit is fed.
  *
  * Laid out automatically — placing the manifold creates one of these per
  * circuit, and removing it takes them away again. Nothing about the route is
  * stored: like the circuit's own meander it is derived from the circuit, the
- * wall under it and the manifold position, so it can never go stale. What is
- * stored is only which two things this pipe joins.
+ * walls and the manifold position, so it can never go stale.
+ *
+ * What is stored is the topology `connection-system` resolved, so that the
+ * route can be drawn from this node alone: the chain of circuits from the
+ * manifold down to this one, whether this one sends its Rücklauf back, and the
+ * outlet and lanes it was given. A circuit fed straight off the manifold has
+ * the chain `[itself]` and returns; in a series the Vorlauf run of each circuit
+ * starts at the free end of the one before, and only the last returns.
  *
  * The node is a child of the *level*, not of the wall or the manifold, because
  * it spans both: one end is fixed to a wall, the other to the manifold, and the
@@ -260,8 +291,21 @@ export const ConnectionNode = BaseNode.extend({
   position: z.tuple([z.number(), z.number(), z.number()]).default([0, 0, 0]),
   /** The circuit this pipe feeds. */
   circuitId: z.string(),
-  /** The manifold it feeds it from. */
+  /** The manifold the chain starts and ends at. */
   manifoldId: z.string(),
+  /**
+   * Circuit ids from the first in the series down to `circuitId`. Empty means
+   * `[circuitId]` — the circuit hangs straight off the manifold.
+   */
+  chain: z.array(z.string()).default([]),
+  /** Whether this circuit's Rücklauf runs back to the manifold — the last in a chain. */
+  returns: z.boolean().default(true),
+  /** Which outlet pair on the manifold bars this chain takes. */
+  outlet: z.number().int().min(0).default(0),
+  /** Stacking lane of the Vorlauf run along the walls. */
+  flowLane: z.number().int().min(0).default(0),
+  /** Stacking lane of the Rücklauf run along the walls. */
+  returnLane: z.number().int().min(0).default(1),
 })
 
 export type ConnectionNode = z.infer<typeof ConnectionNode>

@@ -47,6 +47,12 @@ const PORT_MARKER_RADIUS = 0.02
 /** Nickel-plated brass, which is what a manifold is made of. */
 const MANIFOLD_COLOR = '#b9bec6'
 
+/**
+ * Bend radius of a connection pipe at a corner, as a multiple of its outer
+ * diameter — what a multilayer composite pipe is bent to by hand or spring.
+ */
+const CONNECTION_BEND_FACTOR = 5
+
 /** Below this a segment or a turn counts as nothing. */
 const EPS = 1e-9
 
@@ -113,9 +119,14 @@ export function connectionGeometry(node: ConnectionNode, ctx: GeometryContext): 
     ['flow', FLOW_COLOR, 'wandheizung:flow'],
     ['ret', RETURN_COLOR, 'wandheizung:return'],
   ]
+  // A pipe round a wall corner bends like a pipe, not like a meander turn —
+  // see `pipeCurve`.
+  const bend = CONNECTION_BEND_FACTOR * resolved.radius * 2
   for (const [key, color, name] of runs) {
+    // A circuit in the middle of a series has no Rücklauf of its own.
+    if (resolved.routes[key].length < 2) continue
     const points = resolved.routes[key].map((p: Point3) => new Vector3(p.x, p.y, p.z))
-    group.add(buildTube(points, resolved.radius, color, name))
+    group.add(buildTube(points, resolved.radius, color, name, bend))
   }
 
   return group
@@ -128,9 +139,15 @@ export function connectionGeometry(node: ConnectionNode, ctx: GeometryContext): 
  * segment density — at 3 cm a 180° return bend still comes out round, and the
  * cost stays linear in pipe length rather than in vertex count.
  */
-function buildTube(points: Vector3[], radius: number, color: string, name: string): Group {
+function buildTube(
+  points: Vector3[],
+  radius: number,
+  color: string,
+  name: string,
+  maxCut = Number.POSITIVE_INFINITY,
+): Group {
   const group = new Group()
-  const curve = pipeCurve(points)
+  const curve = pipeCurve(points, maxCut)
   const segments = Math.max(
     MIN_TUBULAR_SEGMENTS,
     Math.ceil(curve.getLength() / SEGMENT_LENGTH),
@@ -177,10 +194,17 @@ function buildPipe(polyline: Polyline, z: number, radius: number, color: string)
  * the two adjacent segments allow: cut back half of the shorter one and sweep
  * a quadratic through the corner, which meets both straights tangentially. On
  * a meander that consumes the whole step between two runs and the turn comes
- * out as the 180° bend it is on the wall, with the spacing as its diameter. A
- * straight connection run has no corner to round and passes through as it is.
+ * out as the 180° bend it is on the wall, with the spacing as its diameter.
+ *
+ * A connection run along the walls is the opposite case: its legs are metres
+ * long, and half the shorter one would round a room corner into a bow the size
+ * of a sofa. `maxCut` caps the cut-back there, so the corner comes out as the
+ * bend radius the pipe actually has.
  */
-function pipeCurve(source: Vector3[]): CurvePath<Vector3> {
+export function pipeCurve(
+  source: Vector3[],
+  maxCut = Number.POSITIVE_INFINITY,
+): CurvePath<Vector3> {
   // Drop points repeating the one before them: a zero-length segment has no
   // direction, and the corner maths below divides by its length.
   const points: Vector3[] = []
@@ -208,7 +232,7 @@ function pipeCurve(source: Vector3[]): CurvePath<Vector3> {
     // Collinear: no corner to round, the straight simply carries on.
     if (incoming.distanceToSquared(outgoing) < EPS) continue
 
-    const cut = Math.min(lengthIn, lengthOut) / 2
+    const cut = Math.min(Math.min(lengthIn, lengthOut) / 2, maxCut)
     const enter = corner.clone().addScaledVector(incoming, -cut)
     const leave = corner.clone().addScaledVector(outgoing, cut)
 

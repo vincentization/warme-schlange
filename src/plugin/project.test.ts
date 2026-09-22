@@ -109,4 +109,29 @@ describe('summarizeProject', () => {
     expect(summary.rows[0]?.connectionLength).toBe(0)
     expect(summary.totalPipeLength).toBeCloseTo(summary.plan.pipeLengthWithWaste, 9)
   })
+
+  test('a circuit fed from one that is gone is connected to the manifold, and says so', () => {
+    const nodes = nodesOf() as Record<string, AnyNode>
+    nodes.heatingcircuit_1 = {
+      ...(nodes.heatingcircuit_1 as AnyNode),
+      feedFrom: 'heatingcircuit_gone',
+    } as unknown as AnyNode
+    const summary = summarizeProject(nodes as Record<AnyNodeId, AnyNode>)
+
+    expect(summary.rows[0]?.fedBy).toBeNull()
+    expect(projectWarnings(summary).map((w) => w.code)).toContain('feed-missing')
+  })
+
+  test('the run follows the wall when there is one to follow', () => {
+    const summary = summarizeProject(nodesOf())
+    expect(projectWarnings(summary).map((w) => w.code)).not.toContain('connection-off-walls')
+  })
+
+  test('a connection with no wall to run along is drawn straight, and says so', () => {
+    const nodes = nodesOf() as Record<string, AnyNode>
+    // A level that lists none of its walls leaves nothing to route on.
+    nodes.level_0 = { ...(nodes.level_0 as AnyNode), children: [] } as unknown as AnyNode
+    const summary = summarizeProject(nodes as Record<AnyNodeId, AnyNode>)
+    expect(projectWarnings(summary).map((w) => w.code)).toContain('connection-off-walls')
+  })
 })

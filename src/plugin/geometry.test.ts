@@ -8,7 +8,7 @@ import {
 import { Box3, Mesh, Vector3 } from 'three'
 import { describe, expect, test } from 'vitest'
 import { manifoldPorts } from './connection'
-import { connectionGeometry, manifoldGeometry, pipeGeometry } from './geometry'
+import { connectionGeometry, manifoldGeometry, pipeCurve, pipeGeometry } from './geometry'
 import { manifoldModel, manifoldModelSize } from './models'
 import { ConnectionNode, HeatingCircuitNode, ManifoldNode } from './schema'
 
@@ -213,6 +213,19 @@ describe('connectionGeometry', () => {
     expect(box.max.y).toBeGreaterThanOrEqual(ports.flow.y - 0.05)
   })
 
+  test('a circuit in the middle of a series draws its Vorlauf only', () => {
+    const { ctx, node } = connectionContext()
+    const found: Mesh[] = []
+    connectionGeometry({ ...node, chain: [node.circuitId], returns: false }, ctx).traverse(
+      (child) => {
+        if (child instanceof Mesh) found.push(child)
+      },
+    )
+
+    expect(found.filter((mesh) => mesh.name === 'wandheizung:flow')).toHaveLength(1)
+    expect(found.filter((mesh) => mesh.name === 'wandheizung:return')).toHaveLength(0)
+  })
+
   test('a connection whose manifold is gone draws nothing', () => {
     const { ctx } = connectionContext()
     const orphan = ConnectionNode.parse({
@@ -220,6 +233,25 @@ describe('connectionGeometry', () => {
       manifoldId: 'heatingmanifold_missing',
     })
     expect(connectionGeometry(orphan, ctx).children).toHaveLength(0)
+  })
+})
+
+describe('pipeCurve', () => {
+  // Two long legs meeting at a right angle, like a pipe round a room corner.
+  const corner = [new Vector3(0, 0, 0), new Vector3(4, 0, 0), new Vector3(4, 0, 3)]
+
+  test('left alone, a corner is rounded into the longest bend the legs allow', () => {
+    const curve = pipeCurve(corner)
+    // Half of the 3 m leg is cut back: the bow passes far inside the corner.
+    const mid = curve.getPointAt(4 / 7)
+    expect(mid.distanceTo(new Vector3(4, 0, 0))).toBeGreaterThan(0.3)
+  })
+
+  test('capped, it is a pipe bend at the corner and straight everywhere else', () => {
+    const curve = pipeCurve(corner, 0.08)
+    expect(curve.getLength()).toBeGreaterThan(7 - 0.05)
+    expect(curve.getPointAt(0.25).z).toBeCloseTo(0, 9)
+    expect(curve.getPointAt(0.75).x).toBeCloseTo(4, 9)
   })
 })
 

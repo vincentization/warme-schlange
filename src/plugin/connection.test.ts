@@ -1,8 +1,8 @@
 import type { AnyNode, AnyNodeId, WallNode } from '@pascal-app/core'
 import { describe, expect, test } from 'vitest'
 import {
-  connectionRoutes,
   connectionSignature,
+  outletOffset,
   distance,
   manifoldPorts,
   pipeDepth,
@@ -160,31 +160,6 @@ describe('manifoldPorts', () => {
   })
 })
 
-describe('connectionRoutes', () => {
-  const ports = { flow: point(0, 1, 0), ret: point(0, 0, 0) }
-
-  test('each run is a straight line — there is nothing shorter', () => {
-    const routes = connectionRoutes([point(3, 1, 0), point(3, 0, 0)], ports)
-
-    expect(routes.flow).toHaveLength(2)
-    expect(routeLength(routes.flow)).toBeCloseTo(3, 9)
-  })
-
-  test('the end nearer the Vorlauf bar becomes the Vorlauf', () => {
-    const high = point(3, 1, 0)
-    const low = point(3, 0, 0)
-
-    // Laid the other way round, the pipe would cross itself for no reason.
-    expect(connectionRoutes([low, high], ports).flow[0]).toEqual(high)
-    expect(connectionRoutes([low, high], ports).ret[0]).toEqual(low)
-  })
-
-  test('it keeps the pairing when swapping would be longer', () => {
-    const routes = connectionRoutes([point(3, 1, 0), point(3, 0, 0)], ports)
-    expect(routes.flow[0]).toEqual(point(3, 1, 0))
-  })
-})
-
 describe('pipeDepth', () => {
   test('the run and its connection leave the wall at the same depth', () => {
     const circuit = HeatingCircuitNode.parse({})
@@ -296,11 +271,9 @@ describe('connectionSignature', () => {
   const signatureOf = (circuitOver: Record<string, unknown> = {}) => {
     const { manifold, resolve } = scene({}, {}, circuitOver)
     const wall = resolve('wall_1' as AnyNodeId) as unknown as WallNode
-    const circuit = resolve('heatingcircuit_1' as AnyNodeId) as unknown as Parameters<
-      typeof connectionSignature
-    >[2]
+    const circuit = resolve('heatingcircuit_1' as AnyNodeId) as unknown as HeatingCircuitNode
     // The manifold hangs on the same wall in this scene.
-    return connectionSignature(manifold, wall, circuit, wall, [])
+    return connectionSignature(manifold, wall, [{ circuit, wall, children: [] }])
   }
 
   // Each of these moves the circuit's ends, so a connection routed against the
@@ -312,11 +285,252 @@ describe('connectionSignature', () => {
   ])('changing %s re-routes the connection', (_name, over) => {
     expect(signatureOf(over)).not.toBe(signatureOf())
   })
+
+  test('any wall of the level can bend the route', () => {
+    const { manifold, resolve } = scene()
+    const wall = resolve('wall_1' as AnyNodeId) as unknown as WallNode
+    const circuit = resolve('heatingcircuit_1' as AnyNodeId) as unknown as HeatingCircuitNode
+    const members = [{ circuit, wall, children: [] }]
+
+    expect(connectionSignature(manifold, wall, members, 'a')).not.toBe(
+      connectionSignature(manifold, wall, members, 'b'),
+    )
+  })
+
+  test('a circuit earlier in the series moves the route too', () => {
+    const { manifold, resolve } = scene()
+    const wall = resolve('wall_1' as AnyNodeId) as unknown as WallNode
+    const circuit = HeatingCircuitNode.parse({ id: 'heatingcircuit_1', parentId: 'wall_1' })
+    const before = HeatingCircuitNode.parse({ id: 'heatingcircuit_0', parentId: 'wall_0' })
+    const self = { circuit, wall, children: [] }
+
+    expect(
+      connectionSignature(manifold, wall, [{ circuit: before, wall, children: [] }, self]),
+    ).not.toBe(
+      connectionSignature(manifold, wall, [
+        { circuit: { ...before, connectionCorner: 'bottom-right' }, wall, children: [] },
+        self,
+      ]),
+    )
+  })
+})
+
+describe('outletOffset', () => {
+  test('outlets spread either side of the modelled port', () => {
+    expect(outletOffset(0)).toBe(0)
+    expect(outletOffset(1)).toBeGreaterThan(0)
+    expect(outletOffset(2)).toBeCloseTo(-outletOffset(1), 9)
+    expect(outletOffset(3)).toBeCloseTo(2 * outletOffset(1), 9)
+  })
 })
 
 describe('distance', () => {
   test('is measured in three dimensions', () => {
     expect(distance(point(0, 0, 0), point(3, 4, 0))).toBeCloseTo(5, 9)
     expect(distance(point(0, 0, 0), point(1, 2, 2))).toBeCloseTo(3, 9)
+  })
+})
+
+/**
+ * A level with a U of walls round a room — `a` along +x, `b` down +z, `c` back
+ * along −x — so the room is on the front face of all three. Circuits on `a` and
+ * `c`, the manifold on `b`.
+ */
+function room(
+  options: {
+    manifold?: Record<string, unknown>
+    chain?: boolean
+    extraWalls?: Array<Record<string, unknown>>
+  } = {},
+) {
+  const wall = (id: string, start: [number, number], end: [number, number], children: string[]) =>
+    ({
+      id,
+      type: 'wall',
+      object: 'node',
+      parentId: 'level_0',
+      visible: true,
+      metadata: {},
+      children,
+      start,
+      end,
+      height: 2.5,
+      thickness: 0.2,
+      frontSide: 'unknown',
+      backSide: 'unknown',
+    }) as unknown as AnyNode
+
+  const extra = (options.extraWalls ?? []).map((over) => ({ ...wall('x', [0, 0], [1, 0], []), ...over }) as AnyNode)
+  const level = {
+    id: 'level_0',
+    type: 'level',
+    object: 'node',
+    parentId: null,
+    children: ['wall_a', 'wall_b', 'wall_c', ...extra.map((w) => w.id)],
+  } as unknown as AnyNode
+
+  const first = HeatingCircuitNode.parse({ id: 'heatingcircuit_a', parentId: 'wall_a' })
+  const second = HeatingCircuitNode.parse({
+    id: 'heatingcircuit_c',
+    parentId: 'wall_c',
+    feedFrom: options.chain ? first.id : '',
+  })
+  const manifold = ManifoldNode.parse({
+    id: 'heatingmanifold_1',
+    parentId: 'wall_b',
+    position: [2, 0.8, 0.16],
+    ...options.manifold,
+  })
+
+  const nodes: Record<string, AnyNode> = {
+    level_0: level,
+    wall_a: wall('wall_a', [0, 0], [5, 0], [first.id]),
+    wall_b: wall('wall_b', [5, 0], [5, 4], [manifold.id]),
+    wall_c: wall('wall_c', [5, 4], [0, 4], [second.id]),
+    [first.id]: first as unknown as AnyNode,
+    [second.id]: second as unknown as AnyNode,
+    [manifold.id]: manifold as unknown as AnyNode,
+  }
+  for (const w of extra) nodes[w.id] = w
+
+  const resolve = (id: AnyNodeId) => nodes[id]
+  const childrenOf = (w: WallNode) =>
+    (w.children ?? []).map((id) => nodes[id]).filter((n): n is AnyNode => n !== undefined)
+
+  const connect = (circuitId: string, over: Record<string, unknown> = {}) =>
+    resolveConnection(
+      ConnectionNode.parse({ circuitId, manifoldId: manifold.id, parentId: 'level_0', ...over }),
+      resolve,
+      childrenOf,
+    )
+
+  return { nodes, resolve, childrenOf, manifold, connect }
+}
+
+describe('resolveConnection along the walls', () => {
+  test('the run goes round the corner instead of across the room', () => {
+    const { connect } = room()
+    const resolved = connect('heatingcircuit_a')
+    const flow = resolved?.routes.flow ?? []
+
+    expect(resolved?.offWalls).toBe(false)
+    expect(flow.length).toBeGreaterThan(3)
+    // Longer than the straight line it replaces.
+    expect(routeLength(flow)).toBeGreaterThan(distance(flow[0] as Point3, flow[flow.length - 1] as Point3))
+    // Wall `a` runs along z = 0 and `b` along x = 5; the room is on z > 0,
+    // x < 5, and the pipe stays in it.
+    for (const p of flow) {
+      expect(p.z).toBeGreaterThan(0)
+      expect(p.x).toBeLessThan(5)
+    }
+  })
+
+  test('along the walls it lies at skirting height', () => {
+    const { connect, manifold } = room()
+    const flow = connect('heatingcircuit_a', { flowLane: 0 })?.routes.flow ?? []
+    // The long level stretches are the ones along the walls; the drop from
+    // the circuit and the climb to the bar are vertical.
+    const long = flow.slice(1).filter((p, i) => {
+      const before = flow[i] as Point3
+      return Math.abs(p.y - before.y) < 1e-9 && distance(before, p) > 0.5
+    })
+
+    expect(long.length).toBeGreaterThan(1)
+    for (const p of long) expect(p.y).toBeCloseTo(manifold.skirtingHeight, 9)
+  })
+
+  test('flow and return share the walls in different lanes', () => {
+    const { connect, manifold } = room()
+    const resolved = connect('heatingcircuit_a', { flowLane: 0, returnLane: 1 })
+    const circuit = HeatingCircuitNode.parse({})
+
+    const ret = resolved?.routes.ret ?? []
+    expect(ret[1]?.y).toBeCloseTo(
+      manifold.skirtingHeight + circuit.pipeOuterDiameter + 0.01,
+      9,
+    )
+  })
+
+  test('the runs still start at the circuit and end on the bars', () => {
+    const { connect, manifold, resolve } = room()
+    const resolved = connect('heatingcircuit_a')
+    const ports = manifoldPorts(manifold, resolve('wall_b' as AnyNodeId) as unknown as WallNode, 0)
+
+    const flow = resolved?.routes.flow ?? []
+    const ret = resolved?.routes.ret ?? []
+    expect(flow[flow.length - 1]).toEqual(ports.flow)
+    expect((ret[ret.length - 1] as Point3).y).toBeCloseTo(ports.ret.y, 9)
+    // The circuit is on the front of wall `a`, which faces +z.
+    expect((flow[0] as Point3).z).toBeCloseTo(pipeDepth(HeatingCircuitNode.parse({}), 0.2), 9)
+  })
+
+  test('`direct` draws the straight run', () => {
+    const { connect } = room({ manifold: { routing: 'direct' } })
+    const resolved = connect('heatingcircuit_a')
+
+    expect(resolved?.routes.flow).toHaveLength(2)
+    expect(resolved?.offWalls).toBe(false)
+  })
+
+  test('a manifold on a wall the circuit cannot reach falls back to straight, and says so', () => {
+    const { nodes, connect } = room({
+      extraWalls: [{ id: 'wall_far', start: [20, 20], end: [24, 20], children: ['heatingmanifold_1'] }],
+    })
+    ;(nodes.heatingmanifold_1 as unknown as { parentId: string }).parentId = 'wall_far'
+    const resolved = connect('heatingcircuit_a')
+
+    expect(resolved?.routes.flow).toHaveLength(2)
+    expect(resolved?.offWalls).toBe(true)
+  })
+
+  test('outlets set the risers of different circuits apart', () => {
+    const { connect } = room()
+    const one = connect('heatingcircuit_a', { outlet: 0 })?.routes.flow ?? []
+    const two = connect('heatingcircuit_a', { outlet: 1 })?.routes.flow ?? []
+
+    const riser = (run: Point3[]) => run[run.length - 2] as Point3
+    expect(Math.abs(riser(one).z - riser(two).z)).toBeCloseTo(outletOffset(1), 9)
+  })
+})
+
+describe('resolveConnection in series', () => {
+  test('the first circuit of a series has no Rücklauf of its own', () => {
+    const { connect } = room({ chain: true })
+    const first = connect('heatingcircuit_a', { chain: ['heatingcircuit_a'], returns: false })
+
+    expect(first?.routes.flow.length).toBeGreaterThan(1)
+    expect(first?.routes.ret).toEqual([])
+    expect(first?.legs.ret).toBeNull()
+  })
+
+  test('the next circuit is fed from the free end of the one before, and returns', () => {
+    const { connect, manifold, resolve } = room({ chain: true })
+    const first = connect('heatingcircuit_a', { chain: ['heatingcircuit_a'], returns: false })
+    const second = connect('heatingcircuit_c', {
+      chain: ['heatingcircuit_a', 'heatingcircuit_c'],
+      returns: true,
+    })
+    const ports = manifoldPorts(manifold, resolve('wall_b' as AnyNodeId) as unknown as WallNode, 0)
+
+    const firstFlow = first?.routes.flow ?? []
+    const link = second?.routes.flow ?? []
+    const ret = second?.routes.ret ?? []
+
+    // The link ends on circuit `a` — at the end its own Vorlauf does not use.
+    const linkEnd = link[link.length - 1] as Point3
+    expect(linkEnd.z).toBeCloseTo(pipeDepth(HeatingCircuitNode.parse({}), 0.2), 9)
+    expect(distance(linkEnd, firstFlow[0] as Point3)).toBeGreaterThan(0.01)
+    // And the one Rücklauf of the series is the last circuit's, to the bar.
+    expect((ret[ret.length - 1] as Point3).y).toBeCloseTo(ports.ret.y, 9)
+  })
+
+  test('a chain naming circuits that are gone connects straight to the manifold', () => {
+    const { connect } = room()
+    const alone = connect('heatingcircuit_c')
+    const orphaned = connect('heatingcircuit_c', {
+      chain: ['heatingcircuit_missing', 'heatingcircuit_c'],
+    })
+
+    expect(orphaned?.length).toBeCloseTo(alone?.length ?? 0, 9)
   })
 })

@@ -20,7 +20,7 @@ src/plugin/   dünner Adapter: Zod-Schema, Geometrie, Panel, Inspektor
 
 `src/calc` kennt den Editor nicht. Es rechnet auf `WallInput` — Länge, Höhe,
 Öffnungen, Sperrzonen — und liefert Polylinien und Zahlen zurück. Damit ist die
-gesamte Planungslogik ohne Canvas testbar (`npm test`, 238 Tests), und `src/plugin`
+gesamte Planungslogik ohne Canvas testbar (`npm test`, 291 Tests), und `src/plugin`
 bleibt Übersetzung zwischen Szenengraph und Rechenkern.
 
 | Datei | Aufgabe |
@@ -33,11 +33,15 @@ bleibt Übersetzung zwischen Szenengraph und Rechenkern.
 | `calc/pattern.ts` | Mäander bzw. Schnecke über die Felder eines Kreises |
 | `calc/heat.ts` | Heizleistung, Oberflächentemperatur, Rückseitenverlust |
 | `calc/plan.ts` | Der Kreis einer Wand, Warnungen, Projektsumme |
+| `calc/route.ts` | Wandgraph, kürzester Weg an den Wänden entlang, Spurvergabe |
 | `plugin/schema.ts` | Node-Schemata (Zod) |
 | `plugin/wall-adapter.ts` | Wall-Node + Öffnungen → `WallInput` |
 | `plugin/resolve.ts` | Ein Kreis-Node → geplanter Kreis |
 | `plugin/geometry.ts` | Polylinie → Rohr als 3D-Tube auf der Wandfläche |
 | `plugin/connection.ts` | Wandrahmen, Verteileranschlüsse, Anbindeleitungen |
+| `plugin/walls.ts` | Wände einer Ebene → Routinggraph (gecacht) |
+| `plugin/feed.ts` | „Gespeist von": Reihenschaltungen auflösen |
+| `plugin/feed-field.tsx` | Inspektorfeld „Gespeist von" |
 | `plugin/models/` | Gebackene Netze der beiden Verteiler, Wand und Boden |
 | `plugin/mounting.ts` | Sitz des Verteilers an einer Wand |
 | `plugin/keepout.ts` | Sperrzone: Sitz, Panel, Kantengriffe |
@@ -68,10 +72,14 @@ kann also keine Maße tragen, die seine Darstellung nicht hat. Trägt zusätzlic
 den projektweiten Verschnittzuschlag, weil Plugin-API v1 keinen anderen
 persistenten Ort für Projekteinstellungen bietet.
 
-**`wandheizung:connection`** — die Anbindeleitung eines Kreises: Vorlauf und
-Rücklauf zum Verteiler. Wird nicht von Hand angelegt, sondern entsteht mit dem
-Verteiler und verschwindet mit ihm; gespeichert ist nur, welchen Kreis sie mit
-welchem Verteiler verbindet. Kind der **Ebene**, nicht der Wand oder des
+**`wandheizung:connection`** — die Anbindeleitung eines Kreises: sein Vorlauf,
+und am Ende einer Reihenschaltung auch der Rücklauf zum Verteiler. Wird nicht von
+Hand angelegt, sondern entsteht mit dem Verteiler und verschwindet mit ihm. Der
+Weg selbst wird nie gespeichert; gespeichert ist, was `connection-system` aus der
+ganzen Szene auflöst und die Geometrie allein nicht sehen kann: die Kette von
+Kreisen bis hierher (`chain`), ob dieser Kreis zurückführt (`returns`), das
+Abgangspaar am Verteiler (`outlet`) und die Spuren der beiden Leitungen
+(`flowLane`, `returnLane`). Kind der **Ebene**, nicht der Wand oder des
 Verteilers — sie spannt zwischen beiden, und die Ebene ist der Rahmen, den die
 beiden gemeinsam haben.
 
@@ -406,14 +414,71 @@ derselben Wand.
 
 ## Anbindung an den Verteiler
 
-Sobald der Verteiler gesetzt ist, bekommt jeder Kreis automatisch zwei Leitungen
-zum Verteiler, und ein später angelegter Kreis bekommt seine, sobald es ihn gibt.
+Sobald der Verteiler gesetzt ist, bekommt jeder Kreis automatisch seine
+Anbindung, und ein später angelegter Kreis bekommt seine, sobald es ihn gibt.
 
-**Kürzester Weg** heißt hier zweierlei. Jede Leitung ist eine Gerade — kürzer geht
-nicht. Und die Zuordnung ist frei: ein Mäander lässt sich in beide Richtungen
-durchströmen, also wird das Ende zum Vorlauf, das dem Vorlaufbalken näher liegt.
-Die beiden Balken sitzen auf verschiedenen Höhen (Vorlauf oben, Rücklauf unten),
-die Wahl ist also nicht immer die offensichtliche.
+### An den Wänden entlang
+
+Die Leitungen laufen, wie auf der Baustelle, **am Sockel an den Wänden entlang**:
+vom Kreisende senkrecht hinunter auf Sockelhöhe (`skirtingHeight` am Verteiler,
+Default 50 mm), an den Wänden entlang und um die Ecken, und unter dem Verteiler
+senkrecht hinauf auf den Balken. `routing: direct` am Verteiler schaltet auf die
+alte Luftlinie zurück — als schnelle Schätzung.
+
+Der Weg kommt aus `calc/route.ts`. Die Wände einer Ebene werden auf ihre
+Mittellinien reduziert; wo sich Wände treffen — Ecke, T-Stoß, Kreuzung — liegt
+ein **Knoten**, und die Wände, die ihn verlassen, teilen den Grundriss um ihn
+herum in **Sektoren**: eine Ecke hat zwei (innen, außen), ein T-Stoß drei, ein
+freies Wandende einen. Ein Rohr liegt auf einer Wandseite, und jede Wandseite
+berührt an jedem Knoten genau einen Sektor. *In welchem Raum* das Rohr liegt,
+braucht damit keine Raumpolygone: zwei Wandseiten liegen am Knoten im selben
+Raum, wenn sie denselben Sektor berühren. Von einem Sektor in einen anderen geht
+es nur durch eine Wand — eine **Kernbohrung**.
+
+Gesucht wird mit Dijkstra über (Knoten, Sektor): an einer Wand entlang kostet die
+Länge, eine Bohrung pauschal 1 m. Heraus kommt das kürzeste Rohr, das in seinen
+Räumen bleibt, solange der Umweg nicht länger ist als eine Bohrung — nicht der
+Weg über die wenigsten Wände. Gekrümmte Wände sind ausgenommen; findet sich gar
+kein Weg (etwa weil der Verteiler auf einer anderen Ebene hängt), wird die
+Leitung gerade gezogen und das Panel sagt es.
+
+Wo zwei Leitungen dieselbe Wandstrecke nutzen, liegen sie **übereinander**: jede
+Leitung bekommt die niedrigste Spur, die auf ihren Strecken noch frei ist, eine
+Spur ist ein Rohrdurchmesser plus 10 mm. Vor- und Rücklauf eines Kreises liegen
+damit nie ineinander. Am Verteiler bekommt jede Kette ein eigenes **Abgangspaar**,
+50 mm auseinander, abwechselnd links und rechts des gemessenen Anschlusses; der
+Rücklauf steigt 30 mm neben dem Vorlauf auf.
+
+An Wandecken ist das Rohr auf seinen Biegeradius gerundet (5 × Außendurchmesser),
+nicht auf den halben Schenkel wie die Wenden im Mäander — sonst würde aus einer
+Raumecke ein meterweiter Bogen.
+
+### Reihenschaltung
+
+Am Kreis wählt der Inspektor unter **„Gespeist von"**, woher der Vorlauf kommt:
+vom Verteiler (Default) oder von einem anderen Kreis. Speist Kreis A den Kreis B,
+liegen beide in Reihe:
+
+```
+Verteiler-Vorlauf → A → B → Verteiler-Rücklauf
+```
+
+Das freie Ende von A geht an den Kreis B, und nur der letzte Kreis der Kette
+führt zum Rücklaufbalken zurück. Ketten dürfen beliebig lang sein. Ein Kreis hat
+nur ein freies Ende, speist also höchstens einen weiteren; Kreise, die schon
+einen speisen, stehen im Auswahlfeld ausgegraut, und Kreise weiter unten in der
+eigenen Kette werden gar nicht angeboten — ein Ring lässt sich so nicht wählen.
+Kommt trotzdem einer zustande (etwa durch Rückgängig), oder zeigt die Wahl auf
+einen Kreis, den es nicht mehr gibt, hängt der betroffene Kreis am Verteiler und
+das Panel warnt.
+
+Welches Ende eines Kreises Vorlauf ist, bleibt frei: entlang der Kette wird je
+Kreis das Ende genommen, das auf dem kürzeren Weg erreicht wird, das andere speist
+den nächsten. Die Tabelle zeigt bei jedem Kreis, von wem er gespeist wird.
+
+Die Kreislängenbegrenzung prüft weiterhin je Kreis, nicht über die Kette.
+
+### Anschluss und Längen
 
 Wo die Balken sitzen, ist am Modell gemessen und mitgebacken — Achse des
 Balkens, um den Radius nach vorn auf die Mantelfläche. Das Rohr endet also da,
@@ -421,7 +486,8 @@ wo es am echten Gerät ankommt, und nicht an einem Punkt, der gut aussieht. Beim
 Schrank liegt das folgerichtig hinter der Tür.
 
 Gezeichnet wird Vorlauf rot, Rücklauf blau — die Kreisfarbe bleibt am Mäander,
-wo sie Kreise unterscheidet. Am Schrank markieren zwei Punkte die Balken.
+wo sie Kreise unterscheidet. Am Schrank markieren zwei Punkte die Balken. In
+einer Kette ist alles Speisende rot und nur der eine Rücklauf blau.
 
 Die gemessenen Anbindelängen gehen als eigener Posten in die Projektsumme, vor dem
 Verschnittzuschlag. Das Feld `connectionLength` am Kreis bleibt, was es war: ein
@@ -463,6 +529,10 @@ melden, entscheidet die Umschaltung `exposure` im Inspektor.
 | Verlegeabstand < 160 mm | Biegeradius 16 × 2 |
 | Kreislänge > Maximum | Druckverlust |
 | Oberflächentemperatur > 40 °C | Behaglichkeit |
+| „Gespeist von" zeigt auf einen Kreis, den es nicht gibt | Kreis hängt am Verteiler |
+| Zwei Kreise wollen vom selben Kreis gespeist werden | ein Kreis hat ein freies Ende |
+| Reihenschaltung schließt sich im Kreis | Ring wird am ersten Kreis aufgetrennt |
+| Kein Weg an den Wänden zum Anschluss | Leitung gerade gezogen |
 
 **Zum Verlegeabstand:** Default ist 150 mm, gewarnt wird ab unter 160 mm — der
 Default löst die Warnung also immer aus. Das ist so gewollt und kein Widerspruch:
@@ -488,10 +558,13 @@ Reine *Bewegungen* der Wand brauchen das nicht — die Kreise hängen als Kinder
 Wandrahmen und fahren mit.
 
 Für die Anbindeleitungen gilt das nicht: sie werden in Ebenenkoordinaten
-gezeichnet und fahren mit keinem der beiden Enden mit. `plugin/connection-system.tsx`
-beobachtet daher zusätzlich die Lage der Wand und die des Verteilers und legt die
-betroffene Leitung neu. Dasselbe System hält auch den Bestand: eine Leitung je
-Kreis, solange es einen Verteiler gibt.
+gezeichnet, fahren mit keinem ihrer Enden mit und laufen an *allen* Wänden der
+Ebene entlang. `plugin/connection-system.tsx` beobachtet daher die Lage und Dicke
+aller Wände der Ebene, den Verteiler und jeden Kreis der Kette und legt die
+betroffene Leitung neu. Dasselbe System hält auch den Bestand — eine Leitung je
+Kreis, solange es einen Verteiler gibt — und schreibt Kette, Abgang und Spuren
+auf die Leitungen. Der eigentliche Durchlauf ist `syncConnections`, eine reine
+Funktion ohne Store, und in `connection-system.test.ts` geprüft.
 
 Ein Kind bekommt ein System, der Verteiler hat aber zwei Aufgaben an derselben
 Szenen-Subscription — den Wandsitz und die Anbindungen. `plugin/manifold-system.tsx`
@@ -728,16 +801,18 @@ bleibt daher:
 - Die Heizleistung rechnet mit dem eingestellten Verlegeabstand. Die Bahnenzahl auf
   gerade aufzurunden macht den tatsächlichen Abstand etwas enger, was in der
   Leistung nicht auftaucht — die Rechnung ist damit konservativ.
-- Die Anbindeleitungen laufen auf Luftlinie zum Verteiler, quer durch Wände und
-  Decken. Das ist der kürzeste Weg, aber nicht die Rohrführung auf der Baustelle:
-  die gemessene Länge ist damit eine Untergrenze. Wer die reale Führung abbilden
-  will, trägt die Differenz je Kreis als `connectionLength` nach.
+- Die Anbindeleitungen laufen am Sockel, auch quer über Türöffnungen — auf der
+  Baustelle geht das Rohr dort in den Estrich. Kreise mit Anschluss oben fallen
+  senkrecht bis auf den Sockel, durch die eigene Heizfläche hindurch.
+- Spuren werden je Wandstrecke vergeben. Wo Leitungen an einer Kreisecke ab- und
+  in verschiedene Richtungen weiterlaufen, können sie sich dort kreuzen.
+- Nur ein Verteiler je Projekt.
 - Die beiden Verteilermodelle sind je ein konkretes Gerät — sechs Heizkreise in
   den Wandkonsolen, zwei im Bodenschrank. Die Zahl der Abgänge wächst nicht mit
   der Zahl der geplanten Kreise mit; als Platzbedarf und Anschlusspunkt stimmt das
   Modell, als Stückliste nicht.
 - Der Schrank wird geschlossen gezeichnet. Die Anbindeleitungen enden an den
-  Balken darin, laufen also durch die Tür — dieselbe Luftlinie wie überall sonst.
+  Balken darin, laufen also das letzte Stück durch die Tür.
 - Ohne Wand kein Verteiler. Solange die Szene keine Wand hat, lässt er sich
   nicht setzen — es passiert dann schlicht nichts, wie beim Tür-Werkzeug ohne
   Wand.

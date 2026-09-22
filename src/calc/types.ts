@@ -166,6 +166,10 @@ export type WarningCode =
   | 'spiral-not-possible'
   | 'unheated-face'
   | 'several-circuits-on-wall'
+  | 'feed-missing'
+  | 'feed-cycle'
+  | 'feed-conflict'
+  | 'connection-off-walls'
 
 export type Warning = {
   code: WarningCode

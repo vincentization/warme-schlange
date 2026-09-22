@@ -7,10 +7,12 @@ import { circuitParametrics } from './parametrics'
 import {
   CIRCUIT_KIND,
   CONNECTION_KIND,
+  CONNECTION_ROUTINGS,
   ConnectionNode,
   DEFAULT_KEEPOUT_HEIGHT,
   DEFAULT_KEEPOUT_WIDTH,
   DEFAULT_MOUNT_HEIGHT,
+  DEFAULT_SKIRTING_HEIGHT,
   DEFAULT_WALL_OFFSET,
   HeatingCircuitNode,
   KEEPOUT_KIND,
@@ -57,6 +59,7 @@ export const circuitDefinition: CircuitDefinition = {
     pattern: DEFAULT_LAYOUT.pattern,
     runDirection: DEFAULT_LAYOUT.runDirection,
     connectionCorner: DEFAULT_LAYOUT.connectionCorner,
+    feedFrom: '',
     maxCircuitLength: DEFAULT_LAYOUT.maxCircuitLength,
     connectionLength: DEFAULT_LAYOUT.connectionLength,
     side: 'front',
@@ -125,6 +128,8 @@ export const manifoldDefinition: ManifoldDefinition = {
     mount: DEFAULT_MOUNT,
     side: 'front',
     wasteFactor: DEFAULT_PROJECT.wasteFactor,
+    routing: 'walls',
+    skirtingHeight: DEFAULT_SKIRTING_HEIGHT,
   }),
 
   capabilities: {
@@ -150,6 +155,26 @@ export const manifoldDefinition: ManifoldDefinition = {
           { key: 'wasteFactor', kind: 'number', min: 0, max: 0.5, step: 0.01 },
         ],
       },
+      {
+        label: 'Anbindungen',
+        fields: [
+          {
+            key: 'routing',
+            kind: 'enum',
+            options: [...CONNECTION_ROUTINGS],
+            display: 'segmented',
+          },
+          {
+            key: 'skirtingHeight',
+            kind: 'number',
+            unit: 'm',
+            min: 0,
+            max: 0.5,
+            step: 0.01,
+            visibleIf: (n) => n.routing === 'walls',
+          },
+        ],
+      },
     ],
   },
 
@@ -172,7 +197,8 @@ export const manifoldDefinition: ManifoldDefinition = {
 }
 
 /**
- * The connection pipe between one circuit and the manifold.
+ * The connection pipe that feeds one circuit — from the manifold, or from the
+ * circuit before it in a series.
  *
  * Derived, not drawn: `connection-system` creates one per circuit as soon as a
  * manifold exists and removes it again when either end goes away. That is why
@@ -195,6 +221,11 @@ export const connectionDefinition: ConnectionDefinition = {
     position: [0, 0, 0],
     circuitId: '',
     manifoldId: '',
+    chain: [],
+    returns: true,
+    outlet: 0,
+    flowLane: 0,
+    returnLane: 1,
   }),
 
   capabilities: {
@@ -211,14 +242,14 @@ export const connectionDefinition: ConnectionDefinition = {
 
   presentation: {
     label: 'Anbindung',
-    description: 'Vor- und Rücklauf vom Heizkreis zum Verteiler.',
+    description: 'Vor- und Rücklauf vom Heizkreis zum Verteiler, an den Wänden entlang.',
     icon: { kind: 'iconify', name: 'lucide:git-merge' },
     hidden: true,
   },
 
   mcp: {
     description:
-      'The pair of connection pipes (Vorlauf / Rücklauf) joining one wall-heating circuit to the manifold on the shortest route. Created automatically.',
+      'The connection pipes (Vorlauf / Rücklauf) feeding one wall-heating circuit, laid along the walls at skirting height — from the manifold, or from the previous circuit when circuits are laid in series. Created automatically.',
   },
 }
 

@@ -207,6 +207,14 @@ function ResultsTable({ rows }: { rows: CircuitRow[] }) {
                     <span className="truncate">
                       {row.wallName}
                     </span>
+                    {row.fedBy && (
+                      <span
+                        className="shrink-0 text-sidebar-foreground/45"
+                        title={`In Reihe nach ${row.fedBy}`}
+                      >
+                        ← {row.fedBy}
+                      </span>
+                    )}
                   </span>
                 </td>
                 <td className="px-2 py-1 text-right">{m2(row.area)}</td>

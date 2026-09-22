@@ -1,5 +1,6 @@
 import type { ParametricDescriptor } from '@pascal-app/core'
 import { LIMITS } from '../calc'
+import { FeedField } from './feed-field'
 import { CONNECTION_CORNERS, PIPE_PATTERNS, RUN_DIRECTIONS } from './schema'
 import type { HeatingCircuitNode } from './schema'
 
@@ -27,8 +28,15 @@ export const circuitParametrics: ParametricDescriptor<HeatingCircuitNode> = {
         { key: 'spacing', kind: 'number', unit: 'm', min: 0.05, max: 0.4, step: 0.01 },
         { key: 'edgeMargin', kind: 'number', unit: 'm', min: 0, max: 0.5, step: 0.01 },
         { key: 'maxCircuitLength', kind: 'number', unit: 'm', min: 10, max: 200, step: 5 },
-        { key: 'connectionLength', kind: 'number', unit: 'm', min: 0, max: 100, step: 0.5 },
         { key: 'color', kind: 'color' },
+      ],
+    },
+    {
+      label: 'Anbindung',
+      fields: [
+        // Chosen from the scene, so the field renders itself — see `FeedField`.
+        { key: 'feedFrom', kind: 'custom', component: FeedField },
+        { key: 'connectionLength', kind: 'number', unit: 'm', min: 0, max: 100, step: 0.5 },
       ],
     },
     {
