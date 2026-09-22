@@ -10,6 +10,8 @@ describe('Wandheizung plugin manifest', () => {
       'wandheizung:manifold',
       'wandheizung:connection',
       'wandheizung:keepOut',
+      'wandheizung:floorCircuit',
+      'wandheizung:floorKeepOut',
     ])
   })
 
@@ -23,6 +25,12 @@ describe('Wandheizung plugin manifest', () => {
     const circuit = wandheizungPlugin.nodes?.[0] as Record<string, unknown>
     expect(circuit.geometry).toBeTypeOf('function')
     expect(circuit.geometryKey).toBeUndefined()
+  })
+
+  test('a floor circuit rebuilds from its slab and walls, so it must not cache on itself', () => {
+    const floor = wandheizungPlugin.nodes?.[4] as Record<string, unknown>
+    expect(floor.geometry).toBeTypeOf('function')
+    expect(floor.geometryKey).toBeUndefined()
   })
 
   test('a connection rebuilds from two other nodes, so it must not cache either', () => {

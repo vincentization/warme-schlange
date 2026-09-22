@@ -1,16 +1,29 @@
 'use client'
 
-import { type AnyNode, type AnyNodeId, useScene, type WallNode } from '@pascal-app/core'
+import { type AnyNode, type AnyNodeId, type SlabNode, useScene, type WallNode } from '@pascal-app/core'
 import { ActionButton, PanelSection, useViewer } from '@pascal-app/editor'
 import { useMemo } from 'react'
+import { polygonArea, suggestStripCount } from '../calc'
+import { circuitFace } from './facing'
 import { ObjectLibrary } from './library'
 import {
   type CircuitRow,
   findCircuits,
+  findFloorCircuits,
   projectWarnings,
   summarizeProject,
 } from './project'
-import { colorForIndex, HeatingCircuitNode } from './schema'
+import { colorForIndex, FloorCircuitNode, HeatingCircuitNode } from './schema'
+import {
+  findSlab,
+  floorCircuitLabel,
+  levelChildren,
+  slabAnchor,
+  slabOutline,
+  toFloorLayoutParams,
+  toFloorThermalParams,
+  toRoomInput,
+} from './slab-adapter'
 import { wallLength } from './wall-adapter'
 
 /** Select a single node in the scene. */
@@ -23,8 +36,8 @@ const w = (value: number) => `${Math.round(value)} W`
 /**
  * The Wandheizung panel.
  *
- * Two jobs the right-hand inspector cannot do: turning a selected wall into a
- * set of circuits, and showing the project roll-up. Per-circuit tuning stays in
+ * Two jobs the right-hand inspector cannot do: turning a selected wall or floor
+ * into circuits, and showing the project roll-up. Per-circuit tuning stays in
  * the inspector, which the node's `parametrics` already generates.
  */
 export default function WandheizungPanel() {
@@ -40,6 +53,14 @@ export default function WandheizungPanel() {
       .map((id) => nodes[id as AnyNodeId])
       .filter((node): node is AnyNode => node?.type === 'wall')
     return walls.length === 1 ? (walls[0] as unknown as WallNode) : null
+  }, [selectedIds, nodes])
+
+  // The selected slab, if exactly one slab is selected.
+  const selectedSlab = useMemo(() => {
+    const slabs = selectedIds
+      .map((id) => nodes[id as AnyNodeId])
+      .filter((node): node is AnyNode => node?.type === 'slab')
+    return slabs.length === 1 ? (slabs[0] as unknown as SlabNode) : null
   }, [selectedIds, nodes])
 
   const circuitsOnSelectedWall = useMemo(
@@ -65,6 +86,7 @@ export default function WandheizungPanel() {
         nodes={nodes}
         wall={selectedWall}
       />
+      <FloorSection nodes={nodes} slab={selectedSlab} />
       <ResultsTable rows={summary.rows} />
       <Totals summary={summary} />
       {warnings.length > 0 && <Warnings messages={warnings.map((x) => x.message)} />}
@@ -86,7 +108,7 @@ function WallSection({
     return (
       <PanelSection title="Wand">
         <p className="px-3 py-2 text-sidebar-foreground/50 text-xs leading-relaxed">
-          Eine Wand in der Szene auswählen, um Heizkreise darauf anzulegen.
+          Eine Wand in der Szene auswählen, um einen Heizkreis darauf anzulegen.
         </p>
       </PanelSection>
     )
@@ -132,20 +154,143 @@ function WallSection({
  *
  * Settings come from the most recently laid circuit in the project, so a second
  * wall starts out the way the first one was tuned; the colour is the next one
- * along, one per wall.
+ * along, one per wall. The face is not taken over: it goes inside the room, and
+ * where that does not decide it, towards the camera — see `facing.circuitFace`.
  */
 function layCircuit(wall: WallNode, nodes: Record<AnyNodeId, AnyNode>) {
   const circuits = findCircuits(nodes)
   const template = circuits[circuits.length - 1] ?? (HeatingCircuitNode.parse({}) as HeatingCircuitNode)
-  const walls = new Set(circuits.map((circuit) => circuit.parentId))
-
   const node = HeatingCircuitNode.parse({
     ...template,
     id: undefined,
     parentId: wall.id,
-    color: colorForIndex(walls.size),
+    side: circuitFace(wall, nodes),
+    color: colorForIndex(hostCount(nodes)),
   })
   useScene.getState().createNode(node as unknown as AnyNode, wall.id as AnyNodeId)
+}
+
+/**
+ * How many things are heated so far — walls with a circuit, and floor circuits
+ * — which is where the next colour is taken from.
+ */
+function hostCount(nodes: Record<AnyNodeId, AnyNode>): number {
+  const walls = new Set(findCircuits(nodes).map((circuit) => circuit.parentId))
+  return walls.size + findFloorCircuits(nodes).length
+}
+
+/** The floor circuits that heat `slab`, in the order of their parts. */
+function circuitsOnSlab(slab: SlabNode, nodes: Record<AnyNodeId, AnyNode>): FloorCircuitNode[] {
+  const resolve = (id: AnyNodeId) => nodes[id]
+  return findFloorCircuits(nodes)
+    .filter((circuit) => findSlab(circuit, resolve)?.id === slab.id)
+    .sort((a, b) => a.stripIndex - b.stripIndex)
+}
+
+/** Create / re-split / remove the floor circuits of the slab the user has selected. */
+function FloorSection({
+  slab,
+  nodes,
+}: {
+  slab: SlabNode | null
+  nodes: Record<AnyNodeId, AnyNode>
+}) {
+  if (!slab) {
+    return (
+      <PanelSection title="Boden">
+        <p className="px-3 py-2 text-sidebar-foreground/50 text-xs leading-relaxed">
+          Einen Boden in der Szene auswählen, um ihn mit Fußbodenheizung zu belegen.
+        </p>
+      </PanelSection>
+    )
+  }
+  return <SlabCircuits nodes={nodes} slab={slab} />
+}
+
+function SlabCircuits({ slab, nodes }: { slab: SlabNode; nodes: Record<AnyNodeId, AnyNode> }) {
+  const onSlab = circuitsOnSlab(slab, nodes)
+  const area = polygonArea(slabOutline(slab))
+  const name = floorCircuitLabel(
+    { parentId: slab.parentId, stripIndex: 0, stripCount: 1 },
+    slab,
+    (id) => nodes[id],
+  )
+
+  const clear = () =>
+    useScene.getState().deleteNodes(onSlab.map((circuit) => circuit.id as AnyNodeId))
+
+  return (
+    <PanelSection title="Boden">
+      <div className="flex flex-col gap-2 px-3 py-2">
+        <div className="flex items-center justify-between text-xs">
+          <span className="text-sidebar-foreground/60">{name}</span>
+          <span className="text-sidebar-foreground/60">{m2(area)}</span>
+        </div>
+        <div className="flex gap-2">
+          {onSlab.length === 0 ? (
+            <ActionButton label="Kreise anlegen" onClick={() => layFloorCircuits(slab, nodes)} />
+          ) : (
+            <ActionButton label="Neu aufteilen" onClick={() => layFloorCircuits(slab, nodes)} />
+          )}
+          {onSlab.length > 0 && <ActionButton label="Entfernen" onClick={clear} />}
+        </div>
+        <p className="text-[11px] text-sidebar-foreground/50 leading-relaxed">
+          {onSlab.length > 0
+            ? `${onSlab.length} ${onSlab.length === 1 ? 'Kreis' : 'Kreise'}. `
+            : ''}
+          Der Raum wird in so viele Kreise geteilt, dass keiner über seine maximale Länge kommt.
+          Verlegeart, Winkel und Anschlussecke im Inspektor ändern, dann „Neu aufteilen“.
+        </p>
+      </div>
+    </PanelSection>
+  )
+}
+
+/**
+ * Lay the floor of a room as circuits: as many as it takes for none to run
+ * past its maximum length.
+ *
+ * Settings come from the room's own first circuit when it has some — so
+ * „Neu aufteilen" keeps what was tuned — or else from the most recently laid
+ * floor circuit in the project. The old circuits go in the same write the new
+ * ones arrive in, so the room is never shown half-laid and one undo takes the
+ * whole thing back.
+ */
+function layFloorCircuits(slab: SlabNode, nodes: Record<AnyNodeId, AnyNode>) {
+  if (!slab.parentId) return
+  const resolve = (id: AnyNodeId) => nodes[id]
+  const existing = circuitsOnSlab(slab, nodes)
+  const everyFloor = findFloorCircuits(nodes)
+  const template =
+    existing[0] ??
+    everyFloor[everyFloor.length - 1] ??
+    (FloorCircuitNode.parse({}) as FloorCircuitNode)
+
+  const whole = { ...template, stripIndex: 0, stripCount: 1 }
+  const room = toRoomInput(whole, slab, levelChildren(resolve, slab.parentId))
+  const count = suggestStripCount(room, toFloorLayoutParams(whole), toFloorThermalParams(whole))
+  const firstColor = hostCount(nodes) - existing.length
+
+  const create = Array.from({ length: count }, (_, index) => {
+    // A re-split keeps each part's colour where it can.
+    const color = existing[index]?.color ?? colorForIndex(firstColor + index)
+    const node = FloorCircuitNode.parse({
+      ...template,
+      id: undefined,
+      parentId: slab.parentId,
+      slabId: slab.id,
+      anchor: slabAnchor(slab),
+      stripIndex: index,
+      stripCount: count,
+      color,
+    })
+    return { node: node as unknown as AnyNode, parentId: slab.parentId as AnyNodeId }
+  })
+
+  useScene.getState().applyNodeChanges({
+    create,
+    delete: existing.map((circuit) => circuit.id as AnyNodeId),
+  })
 }
 
 /**
@@ -185,7 +330,7 @@ function ResultsTable({ rows }: { rows: CircuitRow[] }) {
         <table className="w-full text-[11px] tabular-nums">
           <thead className="text-sidebar-foreground/45">
             <tr className="text-left">
-              <th className="px-2 py-1 font-medium">Wand</th>
+              <th className="px-2 py-1 font-medium">Kreis</th>
               <th className="px-2 py-1 text-right font-medium">Fläche</th>
               <th className="px-2 py-1 text-right font-medium">Rohr</th>
               <th className="px-2 py-1 text-right font-medium">Leistung</th>
@@ -204,8 +349,8 @@ function ResultsTable({ rows }: { rows: CircuitRow[] }) {
                       className="inline-block h-2 w-2 shrink-0 rounded-full"
                       style={{ background: row.color }}
                     />
-                    <span className="truncate">
-                      {row.wallName}
+                    <span className="truncate" title={row.kind === 'floor' ? 'Fußboden' : 'Wand'}>
+                      {row.hostName}
                     </span>
                     {row.fedBy && (
                       <span

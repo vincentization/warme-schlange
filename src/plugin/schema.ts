@@ -1,6 +1,12 @@
 import { BaseNode, nodeType, objectId } from '@pascal-app/core'
 import { z } from 'zod'
-import { DEFAULT_LAYOUT, DEFAULT_PROJECT, DEFAULT_THERMAL } from '../calc'
+import {
+  DEFAULT_FLOOR_LAYOUT,
+  DEFAULT_FLOOR_THERMAL,
+  DEFAULT_LAYOUT,
+  DEFAULT_PROJECT,
+  DEFAULT_THERMAL,
+} from '../calc'
 import { DEFAULT_MOUNT, MANIFOLD_MOUNTS } from './models'
 
 /** Pipe on the plaster, no stand-off — the normal case on site. */
@@ -310,10 +316,112 @@ export const ConnectionNode = BaseNode.extend({
 
 export type ConnectionNode = z.infer<typeof ConnectionNode>
 
+/**
+ * Whether a heated floor loses heat downwards to something cold: ground, or an
+ * unheated cellar. A slab does not know what is under it, so this is the
+ * user's to say.
+ */
+export const FloorExposure = z.enum(['internal', 'external'])
+export type FloorExposure = z.infer<typeof FloorExposure>
+
+/**
+ * The heating circuit of one room's floor — or one of several, when the room
+ * needs more pipe than one circuit may have.
+ *
+ * A child of the *level*, not of the slab it heats: a slab cannot have children
+ * in the host, and the level is the frame the slab's polygon is drawn in, so
+ * the pipe is laid in level coordinates with no conversion at all. The slab is
+ * named by `slabId` — the same soft reference a connection uses for its circuit.
+ *
+ * `anchor` is a point inside the room, kept so the circuit can find its slab
+ * again: a slab made from the walls is re-made when they change, and while the
+ * host keeps its id when it can, a slab that comes back under a new id is found
+ * by what now lies under the anchor — see `floor-system`.
+ *
+ * `stripIndex` of `stripCount` says which part of the room this node lays. A
+ * room split into three circuits is three nodes; each lays its own third of the
+ * same cut, so the parts always fit together.
+ */
+export const FloorCircuitNode = BaseNode.extend({
+  id: objectId('floorcircuit'),
+  type: nodeType('wandheizung:floorCircuit'),
+  /** Always the level origin — the pipe carries its own coordinates. */
+  position: z.tuple([z.number(), z.number(), z.number()]).default([0, 0, 0]),
+  /** The slab this circuit heats. */
+  slabId: z.string().default(''),
+  /** A point in the room, level `[x, z]`, to find the slab again by. */
+  anchor: z.tuple([z.number(), z.number()]).default([0, 0]),
+  /** Which part of the room this is, from the connection corner along. */
+  stripIndex: z.number().int().min(0).default(0),
+  /** How many circuits the room is split into. */
+  stripCount: z.number().int().min(1).default(1),
+
+  // --- Layout --------------------------------------------------------------
+  /** Clear distance from the room's walls and from holes and zones, m. */
+  edgeMargin: z.number().min(0).default(DEFAULT_FLOOR_LAYOUT.edgeMargin),
+  spacing: z.number().positive().default(DEFAULT_FLOOR_LAYOUT.spacing),
+  pattern: PipePattern.default(DEFAULT_FLOOR_LAYOUT.pattern),
+  /** Run direction in degrees, relative to the room's own axis. */
+  runAngle: z.number().default(0),
+  /** The corner of the room both pipe ends come out at, seen along the runs. */
+  connectionCorner: ConnectionCorner.default(DEFAULT_FLOOR_LAYOUT.connectionCorner),
+  maxCircuitLength: z.number().positive().default(DEFAULT_FLOOR_LAYOUT.maxCircuitLength),
+  /** As on the wall circuit: another circuit's id to be laid in series after it. */
+  feedFrom: z.string().default(''),
+  connectionLength: z.number().min(0).default(DEFAULT_FLOOR_LAYOUT.connectionLength),
+  exposure: FloorExposure.default('internal'),
+  color: z.string().default('#e0523f'),
+
+  // --- Thermal -------------------------------------------------------------
+  flowTemp: z.number().default(DEFAULT_FLOOR_THERMAL.flowTemp),
+  returnTemp: z.number().default(DEFAULT_FLOOR_THERMAL.returnTemp),
+  roomTemp: z.number().default(DEFAULT_FLOOR_THERMAL.roomTemp),
+  pipeOuterDiameter: z.number().positive().default(DEFAULT_FLOOR_THERMAL.pipeOuterDiameter),
+  pipeInnerDiameter: z.number().positive().default(DEFAULT_FLOOR_THERMAL.pipeInnerDiameter),
+  pipeConductivity: z.number().positive().default(DEFAULT_FLOOR_THERMAL.pipeConductivity),
+  /** Screed over the pipe, m. */
+  coverThickness: z.number().min(0).default(DEFAULT_FLOOR_THERMAL.coverThickness),
+  /** Thermal conductivity of the screed, W/mK. */
+  plasterConductivity: z.number().positive().default(DEFAULT_FLOOR_THERMAL.plasterConductivity),
+  surfaceCoefficient: z.number().positive().default(DEFAULT_FLOOR_THERMAL.surfaceCoefficient),
+  backResistance: z.number().positive().default(DEFAULT_FLOOR_THERMAL.backResistance),
+  backAmbientTemp: z.number().default(DEFAULT_FLOOR_THERMAL.backAmbientTemp),
+})
+
+export type FloorCircuitNode = z.infer<typeof FloorCircuitNode>
+
+/** What a floor zone measures when it is first set down, m. */
+export const DEFAULT_FLOOR_KEEPOUT_WIDTH = 1
+export const DEFAULT_FLOOR_KEEPOUT_DEPTH = 0.6
+
+/**
+ * A keep-out zone on the floor — a fitted kitchen, a bath tub, a WC — where no
+ * floor heating goes.
+ *
+ * The floor's counterpart of `KeepOutNode`, and a child of the level for the
+ * same reason the floor circuit is. It belongs to no slab: every floor circuit
+ * whose room it overlaps goes round it. `position` is its centre on the level,
+ * `rotation[1]` its turn about the vertical, `width` and `depth` its size along
+ * its own `x` and `z`.
+ */
+export const FloorKeepOutNode = BaseNode.extend({
+  id: objectId('floorkeepout'),
+  type: nodeType('wandheizung:floorKeepOut'),
+  position: z.tuple([z.number(), z.number(), z.number()]).default([0, 0, 0]),
+  rotation: z.tuple([z.number(), z.number(), z.number()]).default([0, 0, 0]),
+  width: z.number().min(MIN_KEEPOUT_SIZE).default(DEFAULT_FLOOR_KEEPOUT_WIDTH),
+  depth: z.number().min(MIN_KEEPOUT_SIZE).default(DEFAULT_FLOOR_KEEPOUT_DEPTH),
+  reason: KeepOutReason.default('furniture'),
+})
+
+export type FloorKeepOutNode = z.infer<typeof FloorKeepOutNode>
+
 export const CIRCUIT_KIND = 'wandheizung:heatingCircuit'
 export const MANIFOLD_KIND = 'wandheizung:manifold'
 export const CONNECTION_KIND = 'wandheizung:connection'
 export const KEEPOUT_KIND = 'wandheizung:keepOut'
+export const FLOOR_CIRCUIT_KIND = 'wandheizung:floorCircuit'
+export const FLOOR_KEEPOUT_KIND = 'wandheizung:floorKeepOut'
 
 /**
  * Circuit colours, handed out one per wall in the order walls get their

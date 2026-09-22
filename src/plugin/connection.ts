@@ -6,11 +6,20 @@ import {
   type WallNode,
 } from '@pascal-app/core'
 import { type RouteLeg, routeAlongWalls, type WallFace, type WallGraph, type WallPoint } from '../calc'
+import { resolveFloorCircuit } from './floor-resolve'
 import { manifoldModel } from './models'
 import { resolveCircuit } from './resolve'
-import { type ConnectionNode, DEFAULT_SKIRTING_HEIGHT, type HeatingCircuitNode, type ManifoldNode } from './schema'
+import {
+  CIRCUIT_KIND,
+  type ConnectionNode,
+  DEFAULT_SKIRTING_HEIGHT,
+  FLOOR_CIRCUIT_KIND,
+  type FloorCircuitNode,
+  type HeatingCircuitNode,
+  type ManifoldNode,
+} from './schema'
 import { wallSignature } from './wall-adapter'
-import { levelWallGraph } from './walls'
+import { levelWallGraph, levelWalls } from './walls'
 
 /** A point in a 3-D frame, metres, `y` up. */
 export type Point3 = { x: number; y: number; z: number }
@@ -55,6 +64,16 @@ const RISER_STEP = 0.03
  * angle that the intersection runs away, and the two ends are joined directly.
  */
 const MAX_CORNER = 1
+
+/**
+ * How far a floor circuit's end looks along its way out for the wall it is
+ * taken off at, m. Further than any edge margin; beyond it the nearest wall is
+ * taken instead.
+ */
+const FLOOR_EXIT_REACH = 3
+
+/** What a connection run needs to know about the pipe it continues. */
+type PipeSpec = Pick<HeatingCircuitNode, 'pipeOuterDiameter' | 'wallOffset'>
 
 
 /**
@@ -247,7 +266,7 @@ type LevelWalls = { graph: WallGraph; walls: Map<string, WallNode> }
 function planPath(
   legs: RouteLeg[],
   walls: Map<string, WallNode>,
-  circuit: Pick<HeatingCircuitNode, 'pipeOuterDiameter' | 'wallOffset'>,
+  circuit: PipeSpec,
 ): Array<{ x: number; z: number; elevation: number }> {
   type Line = {
     leg: RouteLeg
@@ -331,7 +350,7 @@ function laidRun(
   from: Anchor,
   to: Anchor,
   height: number,
-  circuit: Pick<HeatingCircuitNode, 'pipeOuterDiameter' | 'wallOffset'>,
+  circuit: PipeSpec,
   level: LevelWalls | null,
 ): Run {
   if (level) {
@@ -350,16 +369,35 @@ function laidRun(
   return { points: [from.point, to.point], legs: null }
 }
 
-type LaidCircuit = { circuit: HeatingCircuitNode; wall: WallNode; ends: [Anchor, Anchor] }
+/**
+ * A circuit as its connection sees it: the pipe it is laid in, the level its
+ * connection runs on, and its two ends.
+ */
+type LaidCircuit = { pipe: PipeSpec; levelId: string | null; ends: [Anchor, Anchor] }
 
-/** A circuit's two pipe ends, where they leave the wall face, in level coordinates. */
+type Resolve = (id: AnyNodeId) => AnyNode | undefined
+
+/** A circuit's two pipe ends, wherever it is laid — on a wall or on a floor. */
 function laidCircuit(
   id: string,
-  resolve: (id: AnyNodeId) => AnyNode | undefined,
+  resolve: Resolve,
   childrenOf: (wall: WallNode) => AnyNode[],
 ): LaidCircuit | null {
-  const circuit = resolve(id as AnyNodeId) as unknown as HeatingCircuitNode | undefined
-  if (!circuit?.parentId) return null
+  const node = resolve(id as AnyNodeId)
+  if ((node?.type as string | undefined) === FLOOR_CIRCUIT_KIND) {
+    return laidFloorCircuit(node as unknown as FloorCircuitNode, resolve)
+  }
+  if ((node?.type as string | undefined) !== CIRCUIT_KIND) return null
+  return laidWallCircuit(node as unknown as HeatingCircuitNode, resolve, childrenOf)
+}
+
+/** A wall circuit's two pipe ends, where they leave the wall face, in level coordinates. */
+function laidWallCircuit(
+  circuit: HeatingCircuitNode,
+  resolve: Resolve,
+  childrenOf: (wall: WallNode) => AnyNode[],
+): LaidCircuit | null {
+  if (!circuit.parentId) return null
   const wall = resolve(circuit.parentId as AnyNodeId) as unknown as WallNode | undefined
   if (!wall || wall.type !== 'wall') return null
 
@@ -392,7 +430,97 @@ function laidCircuit(
     }
   }
 
-  return { circuit, wall, ends: [anchor(first, last), anchor(last, first)] }
+  return {
+    pipe: circuit,
+    levelId: wall.parentId ?? null,
+    ends: [anchor(first, last), anchor(last, first)],
+  }
+}
+
+/**
+ * Where a pipe leaving `from` in direction `exit` meets a wall: the first wall
+ * centreline the ray crosses within `FLOOR_EXIT_REACH`, or failing that the
+ * nearest wall. The face is the side of the wall `from` is on.
+ */
+export function floorExitPoint(
+  walls: WallNode[],
+  from: { x: number; z: number },
+  exit: { x: number; z: number },
+): WallPoint | null {
+  let best: { wall: WallNode; u: number; distance: number } | null = null
+  let nearest: { wall: WallNode; u: number; distance: number } | null = null
+
+  for (const wall of walls) {
+    const dx = wall.end[0] - wall.start[0]
+    const dz = wall.end[1] - wall.start[1]
+    const length = Math.hypot(dx, dz)
+    if (length < EPS) continue
+    const tx = dx / length
+    const tz = dz / length
+
+    const along = (from.x - wall.start[0]) * tx + (from.z - wall.start[1]) * tz
+    const clamped = Math.min(length, Math.max(0, along))
+    const gap = Math.hypot(
+      from.x - (wall.start[0] + tx * clamped),
+      from.z - (wall.start[1] + tz * clamped),
+    )
+    if (!nearest || gap < nearest.distance) nearest = { wall, u: clamped, distance: gap }
+
+    // Ray against the centreline: from + t·exit = start + s·t̂.
+    const denom = exit.x * tz - exit.z * tx
+    if (Math.abs(denom) < 1e-9) continue
+    const wx = wall.start[0] - from.x
+    const wz = wall.start[1] - from.z
+    const t = (wx * tz - wz * tx) / denom
+    const sAlong = (wx * exit.z - wz * exit.x) / denom
+    if (t <= 0 || t > FLOOR_EXIT_REACH || sAlong < -EPS || sAlong > length + EPS) continue
+    if (!best || t < best.distance) best = { wall, u: Math.min(length, Math.max(0, sAlong)), distance: t }
+  }
+
+  const hit = best ?? nearest
+  if (!hit) return null
+  const dx = hit.wall.end[0] - hit.wall.start[0]
+  const dz = hit.wall.end[1] - hit.wall.start[1]
+  // Wall-local +z is (−sin, cos) in plan — see `toLevel`.
+  const side = -(from.x - hit.wall.start[0]) * dz + (from.z - hit.wall.start[1]) * dx
+  return { wallId: hit.wall.id, u: hit.u, face: side >= 0 ? 'front' : 'back' }
+}
+
+/**
+ * A floor circuit's two pipe ends, on the floor, and the wall each is taken off
+ * at.
+ *
+ * Both ends leave the room's connection corner the same way — the planner hands
+ * that direction back as `exit` — so both are taken to the wall that lies that
+ * way, side by side. The run then comes in along that wall at its lane height,
+ * drops to the floor at the wall face and crosses the edge margin to the end:
+ * the strip the margin keeps free is where the connection pipes lie.
+ */
+function laidFloorCircuit(node: FloorCircuitNode, resolve: Resolve): LaidCircuit | null {
+  const resolved = resolveFloorCircuit(node, resolve)
+  const polyline = resolved?.circuit.polyline ?? []
+  if (!resolved || polyline.length < 2) return null
+
+  const y = resolved.elevation + node.pipeOuterDiameter / 2 + SURFACE_CLEARANCE
+  const walls = node.parentId ? levelWalls(resolve, node.parentId) : []
+  const exit = { x: resolved.circuit.exit.u, z: resolved.circuit.exit.v }
+
+  const anchor = (p: { u: number; v: number }): Anchor => {
+    const point = { x: p.u, y, z: p.v }
+    return {
+      point,
+      at: floorExitPoint(walls, point, exit) ?? { wallId: '', u: 0, face: 'front' },
+      lift: (foot) => [{ ...foot, y }, point],
+    }
+  }
+
+  const first = polyline[0] as { u: number; v: number }
+  const last = polyline[polyline.length - 1] as { u: number; v: number }
+  return {
+    pipe: { pipeOuterDiameter: node.pipeOuterDiameter, wallOffset: 0 },
+    levelId: node.parentId ?? null,
+    ends: [anchor(first), anchor(last)],
+  }
 }
 
 /**
@@ -474,46 +602,51 @@ export function resolveConnection(
     .filter((laid): laid is LaidCircuit => laid !== null)
 
   const walled = (manifold.routing ?? 'walls') === 'walls'
-  const level = walled && self.wall.parentId ? levelWallGraph(resolve, self.wall.parentId) : null
+  const level = walled && self.levelId ? levelWallGraph(resolve, self.levelId) : null
   const skirting = manifold.skirtingHeight ?? DEFAULT_SKIRTING_HEIGHT
-  const heightOf = (lane: number) => skirting + lane * (self.circuit.pipeOuterDiameter + LANE_GAP)
+  const heightOf = (lane: number) => skirting + lane * (self.pipe.pipeOuterDiameter + LANE_GAP)
 
   const ports = manifoldAnchors(manifold, manifoldWall, connection.outlet ?? 0)
-  const probe = (from: Anchor, to: Anchor, circuit: HeatingCircuitNode) =>
-    routeLength(laidRun(from, to, skirting, circuit, level).points)
+  const probe = (from: Anchor, to: Anchor, pipe: PipeSpec) =>
+    routeLength(laidRun(from, to, skirting, pipe, level).points)
 
   let source = ports.flow
   for (const member of upstream) {
     const [a, b] = member.ends
-    source = probe(b, source, member.circuit) < probe(a, source, member.circuit) - EPS ? a : b
+    source = probe(b, source, member.pipe) < probe(a, source, member.pipe) - EPS ? a : b
   }
 
   const returns = connection.returns ?? true
   let [flowEnd, retEnd] = self.ends
   if (returns) {
-    const asLaid = probe(flowEnd, source, self.circuit) + probe(retEnd, ports.ret, self.circuit)
-    const swapped = probe(retEnd, source, self.circuit) + probe(flowEnd, ports.ret, self.circuit)
+    const asLaid = probe(flowEnd, source, self.pipe) + probe(retEnd, ports.ret, self.pipe)
+    const swapped = probe(retEnd, source, self.pipe) + probe(flowEnd, ports.ret, self.pipe)
     if (swapped < asLaid - EPS) [flowEnd, retEnd] = [retEnd, flowEnd]
-  } else if (probe(retEnd, source, self.circuit) < probe(flowEnd, source, self.circuit) - EPS) {
+  } else if (probe(retEnd, source, self.pipe) < probe(flowEnd, source, self.pipe) - EPS) {
     ;[flowEnd, retEnd] = [retEnd, flowEnd]
   }
 
-  const flow = laidRun(flowEnd, source, heightOf(connection.flowLane ?? 0), self.circuit, level)
+  const flow = laidRun(flowEnd, source, heightOf(connection.flowLane ?? 0), self.pipe, level)
   const ret: Run = returns
-    ? laidRun(retEnd, ports.ret, heightOf(connection.returnLane ?? 1), self.circuit, level)
+    ? laidRun(retEnd, ports.ret, heightOf(connection.returnLane ?? 1), self.pipe, level)
     : { points: [], legs: null }
 
   return {
     routes: { flow: flow.points, ret: ret.points },
-    radius: self.circuit.pipeOuterDiameter / 2,
+    radius: self.pipe.pipeOuterDiameter / 2,
     length: routeLength(flow.points) + routeLength(ret.points),
     legs: { flow: flow.legs, ret: ret.legs },
     offWalls: walled && (flow.legs === null || (returns && ret.legs === null)),
   }
 }
 
-/** A circuit taking part in a connection, with the wall it is laid on. */
-export type SignatureMember = { circuit: HeatingCircuitNode; wall: WallNode; children: AnyNode[] }
+/**
+ * A circuit taking part in a connection: a wall circuit with the wall it is laid
+ * on, or a floor circuit with its room's `slabSignature`.
+ */
+export type SignatureMember =
+  | { circuit: HeatingCircuitNode; wall: WallNode; children: AnyNode[] }
+  | { floor: FloorCircuitNode; room: string }
 
 /**
  * Everything that moves a connection pipe, as one string.
@@ -542,8 +675,24 @@ export function connectionSignature(
     manifoldWall?.start.join(',') ?? '',
     manifoldWall?.end.join(',') ?? '',
     walls,
-    ...members.map(({ circuit, wall, children }) =>
-      [
+    ...members.map((member) => {
+      if ('floor' in member) {
+        const { floor, room } = member
+        return [
+          floor.id,
+          room,
+          floor.spacing,
+          floor.pattern,
+          floor.runAngle,
+          floor.connectionCorner,
+          floor.edgeMargin,
+          floor.stripIndex,
+          floor.stripCount,
+          floor.pipeOuterDiameter,
+        ].join(';')
+      }
+      const { circuit, wall, children } = member
+      return [
         circuit.id,
         wall.start.join(','),
         wall.end.join(','),
@@ -558,7 +707,7 @@ export function connectionSignature(
         circuit.edgeMargin,
         circuit.maxCircuitLength,
         circuit.pipeOuterDiameter,
-      ].join(';'),
-    ),
+      ].join(';')
+    }),
   ].join('#')
 }

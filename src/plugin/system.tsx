@@ -1,7 +1,9 @@
 'use client'
 
 import { type AnyNode, type AnyNodeId, useScene, type WallNode } from '@pascal-app/core'
+import { useThree } from '@react-three/fiber'
 import { useEffect, useRef } from 'react'
+import { setViewCamera } from './facing'
 import { CIRCUIT_KIND } from './schema'
 import { wallSignature } from './wall-adapter'
 
@@ -21,6 +23,14 @@ import { wallSignature } from './wall-adapter'
  */
 export default function HeatingCircuitSystem() {
   const signatures = useRef(new Map<string, string>())
+
+  // The panel lays new circuits on the face the user is looking at, and only
+  // this side of the canvas can see the camera — see `facing`.
+  const camera = useThree((state) => state.camera)
+  useEffect(() => {
+    setViewCamera(camera)
+    return () => setViewCamera(null)
+  }, [camera])
 
   useEffect(() => {
     const evaluate = (nodes: Record<AnyNodeId, AnyNode>) => {

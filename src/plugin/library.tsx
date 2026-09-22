@@ -4,7 +4,7 @@ import type { AnyNode, AnyNodeId } from '@pascal-app/core'
 import { PanelSection, useEditor } from '@pascal-app/editor'
 import type { ReactNode } from 'react'
 import { findManifold } from './project'
-import { KEEPOUT_KIND, MANIFOLD_KIND } from './schema'
+import { FLOOR_KEEPOUT_KIND, KEEPOUT_KIND, MANIFOLD_KIND } from './schema'
 
 /**
  * The library: the objects this plugin can put into a scene.
@@ -26,6 +26,8 @@ type LibraryEntry = {
   kind: string
   label: string
   hint: string
+  /** What to do next while the tool is armed. */
+  armedHint: string
   icon: ReactNode
   /** Why it cannot be placed right now, if it cannot. */
   blocked: (nodes: Record<AnyNodeId, AnyNode>) => string | null
@@ -84,11 +86,36 @@ function KeepOutIcon() {
   )
 }
 
+/**
+ * The floor zone: a dashed rectangle on a floor seen in perspective, with the
+ * floor runs stopping short of it.
+ */
+function FloorKeepOutIcon() {
+  return (
+    <svg
+      aria-hidden
+      className="h-full w-full"
+      fill="none"
+      stroke="currentColor"
+      strokeLinecap="round"
+      strokeWidth={1.4}
+      viewBox="0 0 48 48"
+    >
+      <title>Boden-Sperrzone</title>
+      {/* The floor, in perspective. */}
+      <path d="M4 38l8-24h24l8 24z" opacity="0.45" />
+      {/* The zone on it. */}
+      <path d="M19 22h12l2 10H17z" strokeDasharray="3 2.5" />
+    </svg>
+  )
+}
+
 const LIBRARY: LibraryEntry[] = [
   {
     kind: MANIFOLD_KIND,
     label: 'Heizkreisverteiler',
     hint: 'An eine Wand setzen. Wand- oder Bodenmontage danach im Inspektor.',
+    armedHint: 'Auf eine Wand klicken zum Setzen. Esc bricht ab.',
     icon: <ManifoldIcon />,
     blocked: (nodes) => (findManifold(nodes) ? 'Bereits im Projekt' : null),
   },
@@ -96,7 +123,16 @@ const LIBRARY: LibraryEntry[] = [
     kind: KEEPOUT_KIND,
     label: 'Sperrzone',
     hint: 'An eine Wand setzen, dann an den Kanten auf Maß ziehen.',
+    armedHint: 'Auf eine Wand klicken zum Setzen. Esc bricht ab.',
     icon: <KeepOutIcon />,
+    blocked: () => null,
+  },
+  {
+    kind: FLOOR_KEEPOUT_KIND,
+    label: 'Boden-Sperrzone',
+    hint: 'Auf den Boden setzen, dann verschieben, drehen und an den Kanten auf Maß ziehen.',
+    armedHint: 'Auf den Boden klicken zum Setzen. Esc bricht ab.',
+    icon: <FloorKeepOutIcon />,
     blocked: () => null,
   },
 ]
@@ -113,7 +149,7 @@ const LIBRARY: LibraryEntry[] = [
  */
 function arm(kind: string): void {
   const editor = useEditor.getState()
-  // Walls are structure, and a manifold hangs on one.
+  // Walls and floors are structure; everything here goes on one of them.
   if (editor.phase !== 'structure') editor.setPhase('structure')
   if (editor.structureLayer !== 'elements') editor.setStructureLayer('elements')
   editor.setCatalogCategory(null)
@@ -134,9 +170,8 @@ function disarm(): void {
  * property of a single tile.
  */
 function statusLine(tool: string | null, nodes: Record<AnyNodeId, AnyNode>): string {
-  if (LIBRARY.some((entry) => entry.kind === tool)) {
-    return 'Auf eine Wand klicken zum Setzen. Esc bricht ab.'
-  }
+  const armed = LIBRARY.find((entry) => entry.kind === tool)
+  if (armed) return armed.armedHint
   const open = LIBRARY.find((entry) => entry.blocked(nodes) === null)
   return open ? open.hint : 'Alles aus dieser Bibliothek steht schon in der Szene.'
 }

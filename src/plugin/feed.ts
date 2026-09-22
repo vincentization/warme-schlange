@@ -1,6 +1,7 @@
 import type { AnyNode, AnyNodeId, WallNode } from '@pascal-app/core'
 import type { Warning } from '../calc'
-import { CIRCUIT_KIND, type HeatingCircuitNode } from './schema'
+import { CIRCUIT_KIND, FLOOR_CIRCUIT_KIND, type FloorCircuitNode, type HeatingCircuitNode } from './schema'
+import { findSlab, floorCircuitLabel } from './slab-adapter'
 
 /** A circuit as far as feeding is concerned: who it is, and whom it asks for. */
 export type FeedCircuit = { id: string; feedFrom: string; label: string }
@@ -25,12 +26,24 @@ export type FeedTopology = {
 
 /**
  * The circuits that can take part in a series: the one laid circuit of each
- * wall, in a stable order. A second node on a wall is never laid — see
- * `resolveCircuit` — and has no pipe ends to join.
+ * wall and every floor circuit, in a stable order. A second node on a wall is
+ * never laid — see `resolveCircuit` — and has no pipe ends to join.
  */
 export function feedCircuits(nodes: Record<AnyNodeId, AnyNode>): FeedCircuit[] {
   const list: FeedCircuit[] = []
+  const resolve = (id: AnyNodeId) => nodes[id]
   for (const node of Object.values(nodes)) {
+    if ((node.type as string) === FLOOR_CIRCUIT_KIND) {
+      const floor = node as unknown as FloorCircuitNode
+      const slab = findSlab(floor, resolve)
+      if (!slab) continue
+      list.push({
+        id: floor.id,
+        feedFrom: floor.feedFrom ?? '',
+        label: floorCircuitLabel(floor, slab, resolve),
+      })
+      continue
+    }
     if ((node.type as string) !== CIRCUIT_KIND || !node.parentId) continue
     const wall = nodes[node.parentId as AnyNodeId] as unknown as WallNode | undefined
     if (!wall || wall.type !== 'wall') continue

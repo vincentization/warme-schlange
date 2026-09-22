@@ -3,7 +3,6 @@
 import { useScene } from '@pascal-app/core'
 import { useMemo } from 'react'
 import { feedOptions } from './feed'
-import type { HeatingCircuitNode } from './schema'
 
 /**
  * „Gespeist von": where a circuit takes its Vorlauf from.
@@ -21,8 +20,8 @@ export function FeedField({
   node,
   onUpdate,
 }: {
-  node: HeatingCircuitNode
-  onUpdate: (patch: Partial<HeatingCircuitNode>) => void
+  node: { id: string; feedFrom?: string }
+  onUpdate: (patch: { feedFrom: string }) => void
 }) {
   const nodes = useScene((state) => state.nodes)
   const options = useMemo(() => feedOptions(nodes, node.id), [nodes, node.id])

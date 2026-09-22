@@ -139,7 +139,7 @@ export function connectionGeometry(node: ConnectionNode, ctx: GeometryContext): 
  * segment density — at 3 cm a 180° return bend still comes out round, and the
  * cost stays linear in pipe length rather than in vertex count.
  */
-function buildTube(
+export function buildTube(
   points: Vector3[],
   radius: number,
   color: string,

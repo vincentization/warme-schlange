@@ -1,13 +1,16 @@
 import type { AnyNode, AnyNodeId, WallNode } from '@pascal-app/core'
 import { DEFAULT_PROJECT, planProject } from '../calc'
-import type { Circuit, ProjectPlan, Warning } from '../calc'
+import type { Circuit, ProjectPlan, RoomPlan, Warning } from '../calc'
 import { resolveConnection } from './connection'
 import { feedCircuits, resolveFeeds } from './feed'
+import { resolveFloorCircuit } from './floor-resolve'
 import { resolveCircuit } from './resolve'
 import {
   CIRCUIT_KIND,
   CONNECTION_KIND,
   type ConnectionNode,
+  FLOOR_CIRCUIT_KIND,
+  type FloorCircuitNode,
   type HeatingCircuitNode,
   MANIFOLD_KIND,
   type ManifoldNode,
@@ -35,8 +38,12 @@ const severalCircuits = (wallName: string, nodes: number): Warning[] =>
 /** One row of the panel's table. */
 export type CircuitRow = {
   nodeId: string
-  wallId: string
-  wallName: string
+  /** Wall circuit or floor circuit. */
+  kind: 'wall' | 'floor'
+  /** The wall, or the slab, the circuit heats. */
+  hostId: string
+  /** The wall's name, or the room's — with its part, when it has several circuits. */
+  hostName: string
   color: string
   area: number
   pipeLength: number
@@ -86,6 +93,13 @@ export function findConnections(nodes: Record<AnyNodeId, AnyNode>): ConnectionNo
   ) as unknown as ConnectionNode[]
 }
 
+/** Every floor circuit node in the scene. */
+export function findFloorCircuits(nodes: Record<AnyNodeId, AnyNode>): FloorCircuitNode[] {
+  return Object.values(nodes).filter(
+    (node) => (node.type as string) === FLOOR_CIRCUIT_KIND,
+  ) as unknown as FloorCircuitNode[]
+}
+
 /** Every circuit node in the scene. */
 export function findCircuits(nodes: Record<AnyNodeId, AnyNode>): HeatingCircuitNode[] {
   return Object.values(nodes).filter(
@@ -131,6 +145,12 @@ export function summarizeProject(nodes: Record<AnyNodeId, AnyNode>): ProjectSumm
     }
   }
 
+  const fedBy = (id: string): string | null => {
+    const chain = topology.chains.get(id) ?? []
+    const before = chain[chain.length - 2]
+    return before === undefined ? null : (labels.get(before) ?? before)
+  }
+
   const rows: CircuitRow[] = []
   const byWall = new Map<string, { wall: WallNode; circuits: Circuit[]; warnings: Warning[] }>()
 
@@ -146,8 +166,9 @@ export function summarizeProject(nodes: Record<AnyNodeId, AnyNode>): ProjectSumm
 
     rows.push({
       nodeId: node.id,
-      wallId: wall.id,
-      wallName: wallInput.name,
+      kind: 'wall',
+      hostId: wall.id,
+      hostName: wallInput.name,
       color: node.color,
       area: circuit.area,
       pipeLength: circuit.pipeLength,
@@ -155,11 +176,7 @@ export function summarizeProject(nodes: Record<AnyNodeId, AnyNode>): ProjectSumm
       specificOutput: circuit.heat.specificOutput,
       surfaceTemp: circuit.heat.surfaceTemp,
       connectionLength: connectionByCircuit.get(node.id) ?? 0,
-      fedBy: (() => {
-        const chain = topology.chains.get(node.id) ?? []
-        const before = chain[chain.length - 2]
-        return before === undefined ? null : (labels.get(before) ?? before)
-      })(),
+      fedBy: fedBy(node.id),
       warnings: circuit.warnings,
     })
 
@@ -169,6 +186,39 @@ export function summarizeProject(nodes: Record<AnyNodeId, AnyNode>): ProjectSumm
       wall,
       circuits: [circuit],
       warnings: [...wallWarnings, ...severalCircuits(wallInput.name, nodesOnWall)],
+    })
+  }
+
+  // Floor circuits: one row each, and one room plan each for the roll-up. A
+  // room split into several circuits contributes each part once.
+  const roomPlans: RoomPlan[] = []
+  for (const node of findFloorCircuits(nodes)) {
+    const resolved = resolveFloorCircuit(node, resolve)
+    if (!resolved) continue
+    const { circuit, room, roomWarnings } = resolved
+    const label = labels.get(node.id) ?? room.name
+    rows.push({
+      nodeId: node.id,
+      kind: 'floor',
+      hostId: resolved.slab.id,
+      hostName: label,
+      color: node.color,
+      area: circuit.area,
+      pipeLength: circuit.pipeLength,
+      power: circuit.power,
+      specificOutput: circuit.heat.specificOutput,
+      surfaceTemp: circuit.heat.surfaceTemp,
+      connectionLength: connectionByCircuit.get(node.id) ?? 0,
+      fedBy: fedBy(node.id),
+      warnings: circuit.warnings,
+    })
+    roomPlans.push({
+      room,
+      usableArea: resolved.usableArea,
+      circuits: [circuit],
+      pipeLength: circuit.pipeLength,
+      power: circuit.power,
+      warnings: roomWarnings,
     })
   }
 
@@ -192,9 +242,11 @@ export function summarizeProject(nodes: Record<AnyNodeId, AnyNode>): ProjectSumm
     warnings: entry.warnings,
   }))
 
-  rows.sort((a, b) => a.wallName.localeCompare(b.wallName))
+  // Walls first, then floors, each by name.
+  const kindOrder = (row: CircuitRow) => (row.kind === 'wall' ? 0 : 1)
+  rows.sort((a, b) => kindOrder(a) - kindOrder(b) || a.hostName.localeCompare(b.hostName))
 
-  const plan = planProject(wallPlans, { wasteFactor })
+  const plan = planProject(wallPlans, { wasteFactor }, roomPlans)
   // Connection runs are measured, not estimated, so they are added to the net
   // length before the waste allowance rather than folded into a circuit. The
   // per-circuit `connectionLength` field stays what it was: a manual extra on
@@ -215,8 +267,8 @@ export function summarizeProject(nodes: Record<AnyNodeId, AnyNode>): ProjectSumm
 /** Warnings across the whole project, de-duplicated by message. */
 export function projectWarnings(summary: ProjectSummary): Warning[] {
   const seen = new Map<string, Warning>()
-  for (const wall of summary.plan.walls) {
-    for (const warning of wall.warnings) seen.set(warning.message, warning)
+  for (const host of [...summary.plan.walls, ...summary.plan.rooms]) {
+    for (const warning of host.warnings) seen.set(warning.message, warning)
   }
   for (const row of summary.rows) {
     for (const warning of row.warnings) seen.set(warning.message, warning)

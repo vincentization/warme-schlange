@@ -1,12 +1,15 @@
 import { EPS, freeRects, inflate, totalArea } from './area'
 import { LIMITS } from './defaults'
+import type { RoomPlan } from './floor/types'
 import { layoutFrame } from './frame'
 import { heatOutput } from './heat'
 import { polylineLength } from './meander'
 import { type LaidPattern, layPattern } from './pattern'
+import type { LooseTop } from './traverse'
 import type {
   Circuit,
   LayoutParams,
+  PipePattern,
   ProjectParams,
   ProjectPlan,
   Rect,
@@ -80,7 +83,7 @@ function buildCircuit(
 const MAX_RELAYS = 16
 
 /**
- * Lay the circuit over the part of the wall it can reach.
+ * Lay a pattern over the part of `fields` it can reach.
  *
  * What the pattern hands back as unreachable changes the rest: the return lane
  * is reserved across every field it is given, and a lane planned for a face the
@@ -89,25 +92,27 @@ const MAX_RELAYS = 16
  * part is taken out and the rest laid again, until what comes back is whole.
  * Only its own part is taken out: the lane under a stranded field is still pipe
  * and still heats.
+ *
+ * Returns the laid pattern and the fields it covers. Shared with the floor
+ * planner, which hands its rooms over as rectangles of the same kind.
  */
-function layReachable(
-  wall: WallInput,
+export function layReachable(
   fields: Rect[],
-  layout: LayoutParams,
-  thermal: ThermalParams,
-): Circuit {
+  spacing: number,
+  pattern: PipePattern,
+  looseTop: LooseTop | null = null,
+): { laid: LaidPattern; reached: Rect[] } {
   let group = fields
-  let laid = layPattern(group, layout.spacing, layout.pattern)
+  let laid = layPattern(group, spacing, pattern, looseTop)
 
   for (let guard = 0; laid.leftover.length > 0 && guard < MAX_RELAYS; guard++) {
     const rest = group.flatMap((field) => freeRects(field, laid.leftover))
     if (totalArea(rest) <= EPS) break
     group = rest
-    laid = layPattern(group, layout.spacing, layout.pattern)
+    laid = layPattern(group, spacing, pattern, looseTop)
   }
 
-  const reached = group.flatMap((field) => freeRects(field, laid.leftover))
-  return buildCircuit(wall, reached, laid, layout, thermal)
+  return { laid, reached: group.flatMap((field) => freeRects(field, laid.leftover)) }
 }
 
 /**
@@ -169,7 +174,8 @@ export function planWall(
     }
   }
 
-  const circuits = [layReachable(framed, fields, layout, thermal)]
+  const { laid, reached } = layReachable(fields, layout.spacing, layout.pattern)
+  const circuits = [buildCircuit(framed, reached, laid, layout, thermal)]
 
   const laidArea = circuits.reduce((sum, c) => sum + c.area, 0)
   if (usableArea - laidArea > EPS) {
@@ -203,14 +209,20 @@ export function planWall(
  * applied once, to the project sum — it is an ordering quantity, not something
  * to carry per circuit.
  */
-export function planProject(walls: WallPlan[], project: ProjectParams): ProjectPlan {
-  const pipeLength = walls.reduce((sum, w) => sum + w.pipeLength, 0)
+export function planProject(
+  walls: WallPlan[],
+  project: ProjectParams,
+  rooms: RoomPlan[] = [],
+): ProjectPlan {
+  const all = [...walls, ...rooms]
+  const pipeLength = all.reduce((sum, w) => sum + w.pipeLength, 0)
   return {
     walls,
+    rooms,
     pipeLength,
     pipeLengthWithWaste: pipeLength * (1 + project.wasteFactor),
-    area: walls.reduce((sum, w) => sum + w.circuits.reduce((s, c) => s + c.area, 0), 0),
-    power: walls.reduce((sum, w) => sum + w.power, 0),
-    circuitCount: walls.reduce((sum, w) => sum + w.circuits.length, 0),
+    area: all.reduce((sum, w) => sum + w.circuits.reduce((s, c) => s + c.area, 0), 0),
+    power: all.reduce((sum, w) => sum + w.power, 0),
+    circuitCount: all.reduce((sum, w) => sum + w.circuits.length, 0),
   }
 }

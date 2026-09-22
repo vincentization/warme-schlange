@@ -5,8 +5,15 @@ import { useEffect, useRef } from 'react'
 import { assignLanes, type RouteLeg } from '../calc'
 import { connectionSignature, resolveConnection, type SignatureMember } from './connection'
 import { feedCircuits, resolveFeeds } from './feed'
-import { findCircuits, findConnections, findManifold } from './project'
-import { ConnectionNode, type HeatingCircuitNode, type ManifoldNode } from './schema'
+import { findCircuits, findConnections, findFloorCircuits, findManifold } from './project'
+import {
+  ConnectionNode,
+  FLOOR_CIRCUIT_KIND,
+  type FloorCircuitNode,
+  type HeatingCircuitNode,
+  type ManifoldNode,
+} from './schema'
+import { findSlab, levelChildren, slabSignature } from './slab-adapter'
 import { levelWalls, wallsSignature } from './walls'
 
 /** The fields of a connection this system decides, besides which circuit it feeds. */
@@ -131,17 +138,25 @@ export function syncConnections(
     else byCircuit.set(connection.circuitId, [connection])
   }
 
-  const circuits = findCircuits(nodes)
+  const circuits = [...findCircuits(nodes), ...findFloorCircuits(nodes)]
   const known = new Set<string>(circuits.map((circuit) => circuit.id))
 
+  /** The level a circuit's connection is drawn on: its wall's, or its own for a floor. */
+  const levelOf = (circuit: { parentId: string | null; type: string }): string | null => {
+    if (!circuit.parentId) return null
+    const parent = nodes[circuit.parentId as AnyNodeId]
+    if ((circuit.type as string) === FLOOR_CIRCUIT_KIND) {
+      return parent?.type === 'level' ? circuit.parentId : null
+    }
+    const wall = parent as unknown as WallNode | undefined
+    return wall?.type === 'wall' && wall.parentId ? wall.parentId : null
+  }
+
   for (const circuit of circuits) {
-    const wall = circuit.parentId
-      ? (nodes[circuit.parentId as AnyNodeId] as unknown as WallNode | undefined)
-      : undefined
-    // A circuit that is not on a wall of a level has no frame to be drawn in —
-    // skip it rather than guess one.
-    if (!wall || wall.type !== 'wall' || !wall.parentId) continue
-    const levelId = wall.parentId as string
+    // A circuit that is not on a wall of a level, or on a level, has no frame
+    // to be drawn in — skip it rather than guess one.
+    const levelId = levelOf(circuit)
+    if (!levelId) continue
 
     const existing = byCircuit.get(circuit.id) ?? []
     // Exactly one survivor per circuit: the first that still names this
@@ -290,7 +305,18 @@ function signatureOf(
   const members: SignatureMember[] = []
   const ids = connection.chain.length > 0 ? connection.chain : [connection.circuitId]
   const levels = new Set([levelId])
+  const resolve = (id: AnyNodeId) => view[id]
   for (const id of ids) {
+    if ((view[id]?.type as string | undefined) === FLOOR_CIRCUIT_KIND) {
+      const floor = view[id] as unknown as FloorCircuitNode
+      const slab = findSlab(floor, resolve)
+      if (floor.parentId) levels.add(floor.parentId)
+      members.push({
+        floor,
+        room: slab ? slabSignature(slab, levelChildren(resolve, floor.parentId)) : '',
+      })
+      continue
+    }
     const circuit = view[id] as unknown as HeatingCircuitNode | undefined
     const wall = circuit?.parentId
       ? (view[circuit.parentId] as unknown as WallNode | undefined)

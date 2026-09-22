@@ -1,12 +1,16 @@
 # warme-schlange
 
 Ein Plugin für den [Pascal Editor](https://github.com/pascalorg/editor) zur Planung
-von **Wandheizungen mit Aluverbundrohr** (16 × 2 mm).
+von **Wand- und Fußbodenheizungen mit Aluverbundrohr** (16 × 2 mm).
 
 Wand auswählen → Kreis anlegen. Das Plugin ermittelt die belegbare Fläche,
 verlegt Mäander oder Schnecke — senkrecht oder waagerecht, angeschlossen an einer
 wählbaren Ecke —, legt jede Wand als genau einen Heizkreis und rechnet Rohrbedarf und
 Heizleistung nach EN 1264.
+
+Boden auswählen → Kreise anlegen. Der Raum wird in so viele Fußbodenkreise
+geteilt, dass keiner über seine Maximallänge kommt, und jeder als Mäander oder
+konzentrische Schnecke verlegt — siehe [Fußbodenheizung](#fußbodenheizung).
 
 ## Aufbau
 
@@ -20,7 +24,7 @@ src/plugin/   dünner Adapter: Zod-Schema, Geometrie, Panel, Inspektor
 
 `src/calc` kennt den Editor nicht. Es rechnet auf `WallInput` — Länge, Höhe,
 Öffnungen, Sperrzonen — und liefert Polylinien und Zahlen zurück. Damit ist die
-gesamte Planungslogik ohne Canvas testbar (`npm test`, 291 Tests), und `src/plugin`
+gesamte Planungslogik ohne Canvas testbar (`npm test`, 364 Tests), und `src/plugin`
 bleibt Übersetzung zwischen Szenengraph und Rechenkern.
 
 | Datei | Aufgabe |
@@ -34,6 +38,13 @@ bleibt Übersetzung zwischen Szenengraph und Rechenkern.
 | `calc/heat.ts` | Heizleistung, Oberflächentemperatur, Rückseitenverlust |
 | `calc/plan.ts` | Der Kreis einer Wand, Warnungen, Projektsumme |
 | `calc/route.ts` | Wandgraph, kürzester Weg an den Wänden entlang, Spurvergabe |
+| `calc/geom/polygon.ts` | Polygone im Grundriss: Fläche, Schwerpunkt, Raumachse |
+| `calc/geom/scan.ts` | Freie Strecken einer Senkrechten durch den Raum, mit Randabstand |
+| `calc/floor/frame.ts` | Raum in den Arbeitsrahmen drehen und spiegeln |
+| `calc/floor/fields.ts` | Raum → Rechtecke für die Wandmaschinerie |
+| `calc/floor/bands.ts` | Raum in flächengleiche Kreise teilen |
+| `calc/floor/spiral.ts` | Konzentrische, bifilare Schnecke |
+| `calc/floor/plan.ts` | Ein Fußbodenkreis, Warnungen, empfohlene Kreiszahl |
 | `plugin/schema.ts` | Node-Schemata (Zod) |
 | `plugin/wall-adapter.ts` | Wall-Node + Öffnungen → `WallInput` |
 | `plugin/resolve.ts` | Ein Kreis-Node → geplanter Kreis |
@@ -55,7 +66,14 @@ bleibt Übersetzung zwischen Szenengraph und Rechenkern.
 | `plugin/manifold-system.tsx` | System des Verteilers: Bodenschrank und Anbindungen |
 | `plugin/connection-system.tsx` | Anbindungen anlegen, entfernen, nachziehen |
 | `plugin/panel.tsx` | Panel: Kreis anlegen, Tabelle, Projektsumme |
-| `plugin/library.tsx` | Objektbibliothek: Verteiler und Sperrzone setzen |
+| `plugin/library.tsx` | Objektbibliothek: Verteiler und Sperrzonen setzen |
+| `plugin/slab-adapter.ts` | Slab + Wände + Boden-Sperrzonen → `RoomInput` |
+| `plugin/floor-resolve.ts` | Ein Fußbodenkreis-Node → geplanter Kreis (gecacht) |
+| `plugin/floor-geometry.ts` | Fußbodenrohr und Boden-Sperrzone als 3D-Geometrie |
+| `plugin/floor-definition.ts` | Node-Definitionen Fußbodenkreis und Boden-Sperrzone |
+| `plugin/floor-keepout.ts` | Kantengriffe der Boden-Sperrzone |
+| `plugin/floor-keepout-tool.tsx` | Boden-Sperrzone setzen |
+| `plugin/floor-system.tsx` | Neuberechnung bei Raumänderung, Slab wiederfinden |
 
 ## Node-Typen
 
@@ -98,6 +116,16 @@ Wechsel von Laufrichtung oder Anschlussecke kann sie nicht verlieren.
 `reason` (Möbel, Sanitär, Elektro, Konstruktion, Sonstiges) ändert nichts an der
 Planung: jeder Grund hält das Rohr gleich zuverlässig fern. Es steht da, damit
 ein Rechteck an einer Wand ein halbes Jahr später noch lesbar ist.
+
+**`wandheizung:floorCircuit`** — ein Fußbodenkreis. **Kind der Ebene**, weil
+ein Slab im Host keine Kinder haben kann; den Slab nennt er über `slabId`, dazu
+einen Ankerpunkt im Raum, über den er einen neu erzeugten Slab wiederfindet.
+`stripIndex` von `stripCount` sagt, welchen Teil des Raums er belegt.
+
+**`wandheizung:floorKeepOut`** — eine Sperrzone auf dem Boden (Küchenzeile,
+Wanne, WC). Kind der Ebene, `position` in Ebenenkoordinaten, `rotation[1]`,
+`width` und `depth`. Gehört keinem Slab: jeder Fußbodenkreis, dessen Raum sie
+überdeckt, geht um sie herum.
 
 ## Koordinaten
 
@@ -393,7 +421,7 @@ hinter den Küchenschränken legen.
 
 Das Plugin-Panel legt Kreise an, zeigt die Tabelle und die Projektsumme — und
 hat ganz oben eine **Bibliothek** mit den Objekten, die es in eine Szene setzen
-kann: Verteiler und Sperrzone. Ein Kachelraster, weil Objekte im Editor überall
+kann: Verteiler, Sperrzone an der Wand und Sperrzone auf dem Boden. Ein Kachelraster, weil Objekte im Editor überall
 so gesetzt werden — Bild, Name, Ring um das armierte. Sie steht oben, weil das
 Setzen der erste Schritt ist und die Planung darunter folgt.
 
@@ -522,13 +550,60 @@ weil eine senkrechte Fläche weniger konvektiert. Einstellbar.
 Plugin aus `frontSide` / `backSide` des Wand-Nodes; erst wenn beide `unknown`
 melden, entscheidet die Umschaltung `exposure` im Inspektor.
 
+## Fußbodenheizung
+
+Einen Boden (Slab) in der Szene auswählen, im Panel **Kreise anlegen**. Das
+Plugin legt so viele Fußbodenkreise an, wie der Raum braucht, damit keiner über
+seine Maximallänge kommt, und teilt ihn dafür quer zu den Bahnen in
+**flächengleiche** Streifen — gleiche Fläche ist bei gleichem Abstand gleich viel
+Rohr. Nach einer Änderung von Verlegeart, Winkel oder Anschlussecke im Inspektor
+teilt **Neu aufteilen** den Raum mit diesen Einstellungen neu.
+
+**Kein eigener Planer, sondern der der Wand.** Der Raum wird in einen
+Arbeitsrahmen gedreht, in dem die Bahnen nach oben laufen und die Anschlussecke
+unten links liegt — wie `calc/frame.ts` es für die Wand tut. Dort wird er in
+achsparallele Rechtecke zerlegt, und ab da laufen Mäander, Rückführung, der Gang
+über die Teilflächen und die Nachverlegung unverändert. Neu ist nur die
+Zerlegung (`calc/floor/fields.ts`): Für jede Senkrechte durch den Raum sagt
+`calc/geom/scan.ts`, wo sie innerhalb der Kontur, außerhalb aller Löcher und
+mindestens den Randabstand von jeder Kante entfernt ist. Der Bereich, der einer
+Kante zu nahe ist, ist eine Kapsel, und ihr Schnitt mit einer Senkrechten ist
+ein Intervall — ein Polygon-Offset mit seinen Selbstschnitten wird nie gebraucht.
+
+**Wände werden aus dem Raum geschnitten.** Ein Slab läuft unter den Wänden
+durch; der Randabstand gilt deshalb ab der Wandfläche, nicht ab der Slab-Kontur.
+Dazu werden Löcher im Slab und Boden-Sperrzonen ausgespart.
+
+**Richtung.** Der Winkel 0 legt die Bahnen entlang der Raumachse: der Richtung,
+zu der die meisten Wandmeter rechtwinklig stehen. Ein Raum mit einer schrägen
+Wand richtet sich also nach den anderen drei. Unter einer schrägen Kante wird die
+Fläche treppenförmig angenähert, und das Rohr darf dort am oberen Rand schräg zur
+nächsten Bahn übergehen, solange die Verbindung im Raum bleibt.
+
+**Schnecke.** Auf einer rechteckigen Fläche wird eine echte konzentrische,
+bifilare Schnecke gelegt: Vorlauf nach innen über jeden zweiten Ring, Rücklauf
+über die übersprungenen Ringe nach außen, beide Enden nebeneinander in der
+Anschlussecke. Zerfällt die Fläche (L-Raum, Schacht, Sperrzone), wird ein
+Mäander verlegt und gewarnt.
+
+**Anbindung.** Fußbodenkreise hängen am selben Verteiler, in derselben
+Reihenschaltung und auf denselben Spuren wie Wandkreise. Beide Rohrenden gehen
+aus der Anschlussecke zur nächsten Wand in Richtung des Anschlussrands, fallen
+dort auf den Boden und queren den Randstreifen zum Kreis. Der Randabstand hält
+genau diesen Streifen für die Anbindeleitungen frei.
+
+**Berechnung.** Wie an der Wand, mit Fußbodenwerten: Vorlauf 35 °C, Rücklauf
+28 °C, 45 mm Zementestrich (λ = 1,2 W/mK), α = 10,8 W/m²K nach EN 1264. Gewarnt
+wird ab 29 °C Oberflächentemperatur. Verlust nach unten nur bei „Erdreich /
+unbeheizt“ unter dem Raum.
+
 ## Warnungen
 
 | Auslöser | Grund |
 |---|---|
 | Verlegeabstand < 160 mm | Biegeradius 16 × 2 |
 | Kreislänge > Maximum | Druckverlust |
-| Oberflächentemperatur > 40 °C | Behaglichkeit |
+| Oberflächentemperatur > 40 °C (Wand) bzw. 29 °C (Boden) | Behaglichkeit |
 | „Gespeist von" zeigt auf einen Kreis, den es nicht gibt | Kreis hängt am Verteiler |
 | Zwei Kreise wollen vom selben Kreis gespeist werden | ein Kreis hat ein freies Ende |
 | Reihenschaltung schließt sich im Kreis | Ring wird am ersten Kreis aufgetrennt |
@@ -580,7 +655,7 @@ erzeugen müsste; „bauen" heißt hier: Typen prüfen und Tests laufen lassen.
 ```bash
 npm install --legacy-peer-deps   # siehe Hinweis unten
 npm run check-types              # tsc --noEmit
-npm test                         # 174 Tests
+npm test                         # 364 Tests
 npm run test:watch               # Watch-Modus beim Entwickeln
 ```
 
@@ -603,7 +678,8 @@ npm run demo
 ```
 
 Führt `examples/demo.ts` aus (zwei Beispielwände, eine mit Fenster, eine mit
-Sperrzone) und gibt Kreise, Rohrbedarf und Leistung aus. Werte in der Datei
+Sperrzone, dazu ein L-förmiger Wohnraum und ein Bad mit Fußbodenheizung) und
+gibt Kreise, Rohrbedarf und Leistung aus. Werte in der Datei
 ändern und neu laufen lassen. Weil `src/calc` nichts aus dem Editor importiert,
 braucht das keine Szene:
 
@@ -824,6 +900,15 @@ bleibt daher:
 - Verteiler und Wände werden im selben Ebenenrahmen angenommen. Für Kreise auf
   einer anderen Ebene als der Verteiler stimmt die Höhe der Leitung nicht, und in
   der Explosionsansicht hängt das Verteilerende in der Luft.
+- Fußbodenkreise: Schräge Raumkanten werden treppenförmig angenähert, dort
+  bleibt etwas mehr Rand frei als nötig. Die Schnecke gibt es nur auf
+  rechteckigen Flächen.
+- Der Wandrouter kennt keine Türen. Wechselt eine Anbindeleitung eines
+  Fußbodenkreises den Raum, geschieht das an einem Wandknoten, nicht in der
+  Türöffnung.
+- Fußbodenkreise und Boden-Sperrzonen sind Kinder der Ebene. Zur Laufzeit geht
+  das (wie bei den Anbindungen), `validateBuildJson` deckt Plugin-Kinder einer
+  Ebene aber formal nicht ab.
 - Kein hydraulischer Abgleich, kein Druckverlust, keine Massenstromberechnung.
   Die Kreislängenbegrenzung ist der Ersatz dafür.
 - Die EN-1264-Rechnung ist eine Auslegungsrechnung, kein Norm-Nachweis.

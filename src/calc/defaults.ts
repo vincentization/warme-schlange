@@ -1,3 +1,4 @@
+import type { FloorLayoutParams } from './floor/types'
 import type { LayoutParams, ProjectParams, ThermalParams } from './types'
 
 /**
@@ -16,6 +17,8 @@ export const LIMITS = {
   minSpacing: 0.16,
   /** Maximum comfortable wall surface temperature, °C. */
   maxSurfaceTemp: 40,
+  /** Maximum floor surface temperature in the occupied zone, °C (EN 1264). */
+  maxFloorSurfaceTemp: 29,
 }
 
 export const DEFAULT_LAYOUT: LayoutParams = {
@@ -49,4 +52,30 @@ export const DEFAULT_THERMAL: ThermalParams = {
 
 export const DEFAULT_PROJECT: ProjectParams = {
   wasteFactor: 0.07,
+}
+
+export const DEFAULT_FLOOR_LAYOUT: FloorLayoutParams = {
+  edgeMargin: 0.1,
+  spacing: 0.15,
+  pattern: 'meander',
+  runAngle: 0,
+  connectionCorner: 'bottom-left',
+  maxCircuitLength: 100,
+  connectionLength: 0,
+  stripIndex: 0,
+  stripCount: 1,
+}
+
+export const DEFAULT_FLOOR_THERMAL: ThermalParams = {
+  ...DEFAULT_THERMAL,
+  flowTemp: 35,
+  returnTemp: 28,
+  // Cement screed over the pipe: 45 mm is the usual minimum over 16 mm pipe.
+  coverThickness: 0.045,
+  plasterConductivity: 1.2,
+  // EN 1264 fixes 10.8 W/m²K for a heated floor.
+  surfaceCoefficient: 10.8,
+  // Insulation under the pipe plane, towards ground or an unheated space.
+  backResistance: 1.25,
+  backAmbientTemp: 10,
 }

@@ -1,7 +1,7 @@
 import { EPS, freeRects, isRealRect, rectWidth } from './area'
 import { type Corridor, returnCorridor } from './corridor'
 import { passPositions, positionsForCount } from './meander'
-import { type Run, traverseCells } from './traverse'
+import { type LooseTop, type Run, traverseCells } from './traverse'
 import type { PipePattern, Polyline, Rect, Vec2, Warning } from './types'
 
 export type LaidPattern = {
@@ -247,15 +247,26 @@ function laySpiral(fields: Rect[], spacing: number): LaidPattern {
 }
 
 /** The meander: a walk over the fields, brought home in a reserved lane. */
-function layMeander(fields: Rect[], spacing: number, extra: Warning[]): LaidPattern {
+function layMeander(
+  fields: Rect[],
+  spacing: number,
+  extra: Warning[],
+  looseTop: LooseTop | null,
+): LaidPattern {
   const corridor = returnCorridor(fields, spacing)
   const patternFields = corridor
     ? fields.flatMap((field) => freeRects(field, corridor.rects))
     : fields
 
   const walk = corridor
-    ? traverseCells(patternFields, spacing, corridor.base + spacing, onStraightLane(corridor, spacing))
-    : traverseCells(patternFields, spacing, null)
+    ? traverseCells(
+        patternFields,
+        spacing,
+        corridor.base + spacing,
+        onStraightLane(corridor, spacing),
+        looseTop,
+      )
+    : traverseCells(patternFields, spacing, null, undefined, looseTop)
   const polyline = layRuns(walk.runs)
   // Until the way home is known to exist, nothing is picked up by it.
   const laid: LaidPattern = {
@@ -288,15 +299,23 @@ function layMeander(fields: Rect[], spacing: number, extra: Warning[]): LaidPatt
  * its first two runs, so it can neither reach onto a lintel nor come back off
  * one. Where an opening has split the circuit it is laid as a meander instead,
  * and says so.
+ *
+ * `looseTop` is handed to the traverse — see `traverseCells`. Only the floor
+ * planner passes one.
  */
-export function layPattern(fields: Rect[], spacing: number, pattern: PipePattern): LaidPattern {
+export function layPattern(
+  fields: Rect[],
+  spacing: number,
+  pattern: PipePattern,
+  looseTop: LooseTop | null = null,
+): LaidPattern {
   const real = fields.filter(isRealRect)
   if (real.length === 0) return { polyline: [], patternFields: [], leftover: [], warnings: [] }
 
   if (pattern === 'spiral') {
     if (real.length === 1) return laySpiral(real, spacing)
-    return layMeander(fields, spacing, [SPIRAL_SPLIT])
+    return layMeander(fields, spacing, [SPIRAL_SPLIT], looseTop)
   }
 
-  return layMeander(fields, spacing, [])
+  return layMeander(fields, spacing, [], looseTop)
 }

@@ -85,8 +85,19 @@ function runsFor(cell: Cell, enterAtBottom: boolean, exitAtBottom: boolean): num
   return positionsForCount(cell.rect, cell.runs.length + 1)
 }
 
+/**
+ * Whether the pipe may go from the top of one rectangle to the top of the next
+ * although the two tops are not level — a slanted join. See `traverseCells`.
+ */
+export type LooseTop = (from: Rect, to: Rect) => boolean
+
 /** The cells the pipe can be handed on to, given the edge it has come out at. */
-function nextStates(cells: Cell[], from: Cell, exitAtBottom: boolean): State[] {
+function nextStates(
+  cells: Cell[],
+  from: Cell,
+  exitAtBottom: boolean,
+  looseTop: LooseTop | null,
+): State[] {
   const level = edgeOf(from.rect, exitAtBottom)
   const out: State[] = []
 
@@ -96,6 +107,9 @@ function nextStates(cells: Cell[], from: Cell, exitAtBottom: boolean): State[] {
     // too. Anything else would be a step up or down over what separates them.
     if (near(cell.rect.v0, level)) out.push({ cell: index, atBottom: true })
     else if (near(cell.rect.v1, level)) out.push({ cell: index, atBottom: false })
+    else if (!exitAtBottom && looseTop?.(from.rect, cell.rect)) {
+      out.push({ cell: index, atBottom: false })
+    }
   })
 
   return out
@@ -122,12 +136,21 @@ const MAX_STEPS = 200_000
  * them behind — see `pattern.ts`. It is only consulted for a walk that ends on
  * the lane, and only for rectangles left of where that walk ends, because the
  * return leg starts there and runs back towards the connection corner.
+ *
+ * `looseTop` lets the pipe cross from the top of one rectangle to the top of the
+ * next when the two are not level, as a short slanted join. On a wall that is
+ * never wanted — a step in the top edge is an opening's reveal. Under a slanted
+ * room wall it is exactly right: the rectangles are the staircase `floor/fields`
+ * approximates the slant with, and the join follows the wall. The caller says
+ * when the join stays clear. Only tops: the bottom is the connection edge, where
+ * the return lane runs.
  */
 export function traverseCells(
   fields: Rect[],
   spacing: number,
   laneTop: number | null,
   canPickUp: (rect: Rect) => boolean = () => false,
+  looseTop: LooseTop | null = null,
 ): Traversal {
   const nothing: Traversal = { runs: [], covered: [], pickedUp: [], leftover: [], endsOnLane: false }
 
@@ -182,7 +205,7 @@ export function traverseCells(
         }
       }
 
-      for (const next of nextStates(cells, cell, exitAtBottom)) walk(next, covered, cost)
+      for (const next of nextStates(cells, cell, exitAtBottom, looseTop)) walk(next, covered, cost)
       path.pop()
     }
 

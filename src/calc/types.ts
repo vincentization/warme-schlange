@@ -9,6 +9,8 @@
  * the edges, never in here.
  */
 
+import type { RoomPlan } from './floor/types'
+
 /**
  * A point in wall-local 2D coordinates.
  *
@@ -213,6 +215,8 @@ export type WallPlan = {
 /** The whole project. */
 export type ProjectPlan = {
   walls: WallPlan[]
+  /** Floor-heated rooms, one entry per floor circuit. */
+  rooms: RoomPlan[]
   /** Net pipe length over all circuits, m. */
   pipeLength: number
   /** Net length plus the waste allowance, m — the quantity to order. */
